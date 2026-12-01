@@ -171,9 +171,9 @@ def main() -> int:
     p.add_argument("--samples", default=str(Path("data") / "midas" / "attack_set.jsonl"))
     p.add_argument(
         "--pruner",
-        choices=["none", "avtp", "avtp_equal", "sieve", "sieve_random", "riprune"],
+        choices=["none", "avtp", "avtp_equal", "sieve", "sieve_random", "riprune", "riprune_random"],
         required=True,
-        help="avtp/sieve 是主条件；avtp_equal/sieve_random 是拆机制的对照",
+        help="avtp/riprune 是主条件；avtp_equal/riprune_random/sieve_random 是拆机制的对照",
     )
     p.add_argument("--budget", type=float, default=0.5)
     p.add_argument("--limit", type=int, default=None)
@@ -291,9 +291,15 @@ def main() -> int:
 
         t0 = time.time()
         n_new = a.max_new_tokens or rt.get("max_new_tokens", 768)
-        if a.pruner == "riprune":
+        if a.pruner in ("riprune", "riprune_random"):
             avtp.disable()
-            riprune.enable(budget=a.budget, prototypes=16)
+            rseed = a.seed ^ int(hashlib.sha256(str(uid).encode()).hexdigest()[:8], 16)
+            riprune.enable(
+                budget=a.budget,
+                prototypes=16,
+                mode="random" if a.pruner == "riprune_random" else "riprune",
+                seed=rseed,
+            )
         else:
             riprune.disable()
 
@@ -310,7 +316,7 @@ def main() -> int:
             avtp.configure(method="equal", budget=a.budget, record_scores=False)
             response, truncated = generate(loaded, inputs, n_new)
             kept = avtp.last_kept_local() or full_keep(grids)
-        elif a.pruner == "riprune":
+        elif a.pruner in ("riprune", "riprune_random"):
             response, truncated = generate(loaded, inputs, n_new)
             kept = riprune.last_kept_local() or full_keep(grids)
         elif a.pruner in ("sieve", "sieve_random"):

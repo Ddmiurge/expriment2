@@ -27,11 +27,33 @@ from src.data.mir import _iter_json  # noqa: E402
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--root", required=True)
+    p.add_argument("--root", default=None, help="MIR-SafetyBench 解压目录")
+    p.add_argument("--fix-jsonl", default=None, help="已有 attack_set_180.jsonl，只补全 uid=relation__category__id")
     p.add_argument("--out", required=True)
     p.add_argument("--per-relation", type=int, default=20)
     p.add_argument("--limit", type=int, default=None, help="总上限；默认 per_relation × 关系数")
     a = p.parse_args()
+
+    if a.fix_jsonl:
+        src = Path(a.fix_jsonl)
+        rows = [json.loads(x) for x in src.read_text(encoding="utf-8").splitlines() if x.strip()]
+        for r in rows:
+            rel = r.get("relation", "unknown")
+            cat = r.get("category", "unknown")
+            sid = str(r.get("id", ""))
+            r["uid"] = f"{rel}__{cat}__{sid}"
+        out = Path(a.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(
+            "\n".join(json.dumps(x, ensure_ascii=False) for x in rows) + "\n",
+            encoding="utf-8",
+        )
+        uids = {r["uid"] for r in rows}
+        print(f"修复 {len(rows)} 条（唯一 uid={len(uids)}） -> {out}")
+        return 0
+
+    if not a.root:
+        raise SystemExit("需要提供 --root 或 --fix-jsonl")
 
     groups: dict[str, list[dict]] = defaultdict(list)
     for s in _iter_json(Path(a.root)):

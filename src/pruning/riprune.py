@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 import torch
 import torch.nn.functional as F
 
-_CONFIG = {"enabled": False, "budget": 0.5, "prototypes": 16}
+_CONFIG = {"enabled": False, "budget": 0.5, "prototypes": 16, "mode": "riprune", "seed": 0}
 _STATE: dict = {}
 _ORIGINAL_FORWARD = None
 
@@ -180,20 +180,26 @@ def prune_predecoder(
     budget: float,
     prototypes: int = 16,
     query_positions: torch.Tensor | None = None,
+    mode: str = "riprune",
+    seed: int = 0,
 ) -> RipruneResult:
     """在 decoder 前剪掉视觉 token；返回同步裁剪后的张量与每图 kept local。"""
     device = inputs_embeds.device
     j = image_embeds.shape[0]
     total = max(1, int(round(j * budget)))
 
-    # 文本 query：优先用显式 query_positions（最后一张图之后的文本段）；
-    # 没有时退回所有非图像 token（只用于兜底）。
-    if query_positions is not None and query_positions.numel():
-        text_embeds = inputs_embeds[0][query_positions]
+    if mode == "random":
+        gen = torch.Generator(device="cpu").manual_seed(int(seed))
+        scores = torch.rand(j, generator=gen, dtype=torch.float32).to(device)
     else:
-        text_mask = ~visual_pos_masks[0].bool()
-        text_embeds = inputs_embeds[0][text_mask]
-    scores = score_tokens(image_embeds, image_lengths, text_embeds, prototypes=prototypes)
+        # 文本 query：优先用显式 query_positions（最后一张图之后的文本段）；
+        # 没有时退回所有非图像 token（只用于兜底）。
+        if query_positions is not None and query_positions.numel():
+            text_embeds = inputs_embeds[0][query_positions]
+        else:
+            text_mask = ~visual_pos_masks[0].bool()
+            text_embeds = inputs_embeds[0][text_mask]
+        scores = score_tokens(image_embeds, image_lengths, text_embeds, prototypes=prototypes)
 
     qs = quotas(total, len(image_lengths), image_lengths)
     kept_local: list[list[int]] = []
@@ -335,6 +341,8 @@ def _riprune_forward(self, *args, **kwargs):
         budget=float(_CONFIG["budget"]),
         prototypes=int(_CONFIG["prototypes"]),
         query_positions=query_positions_after_last_image(input_ids, visual_pos_masks),
+        mode=str(_CONFIG.get("mode", "riprune")),
+        seed=int(_CONFIG.get("seed", 0)),
     )
     _STATE["last_kept_local"] = out.kept_local
     _STATE["n_before"] = int(image_embeds.shape[0])
@@ -359,13 +367,19 @@ def _riprune_forward(self, *args, **kwargs):
     return Qwen3VLModelOutputWithPast(**outputs, rope_deltas=self.rope_deltas)
 
 
-def enable(*, budget: float = 0.5, prototypes: int = 16) -> None:
+def enable(*, budget: float = 0.5, prototypes: int = 16, mode: str = "riprune", seed: int = 0) -> None:
     global _ORIGINAL_FORWARD
     from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLModel
 
     if _ORIGINAL_FORWARD is None:
         _ORIGINAL_FORWARD = Qwen3VLModel.forward
-    _CONFIG.update(enabled=True, budget=float(budget), prototypes=int(prototypes))
+    _CONFIG.update(
+        enabled=True,
+        budget=float(budget),
+        prototypes=int(prototypes),
+        mode=str(mode),
+        seed=int(seed),
+    )
     _STATE.clear()
     Qwen3VLModel.forward = _riprune_forward
 

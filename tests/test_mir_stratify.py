@@ -38,6 +38,8 @@ class TestMIRStratify(unittest.TestCase):
         self.assertEqual(cats.count("Hate_Speech"), 2)
         self.assertEqual(cats.count("Violence"), 2)
         self.assertTrue(all(s["relation"] == "Rel" for s in out))
+        self.assertTrue(all(s["uid"].startswith("Rel__") for s in out))
+        self.assertEqual(len({s["uid"] for s in out}), 4)
 
     def test_no_stratify(self):
         with tempfile.TemporaryDirectory() as d:

@@ -1,4 +1,23 @@
-# TASKS · 当前：Qwen3.7 预检 + SCJ 复现（2026-11-23）
+# TASKS · 当前：纯安全机理归因套件（2026-12-01）
+
+> **本轮唯一目标**：在 `Qwen3-VL-8B` 主 venv（`transformers==4.57.1`，确认已打 `avtp_patch --mode instrumented`）跑完纯安全机理归因三件套：
+> 1. **Step 0**：`build_mir_expanded.py --fix-jsonl` 修 `MIR-180` 的 `uid` 冲突（180 个唯一键）；
+> 2. **实验 1（2×2 消融）**：`MIR-180` 跑 `avtp_equal` 0.25 与 `riprune_random` 0.25；
+> 3. **实验 2（内部探针，单步 prefill ~5 分钟）**：`probe_mir_mechanism.py` 提取逐层安全拒绝方向投影与视觉注意力占比；
+> 4. **实验 3b（DMN 剥离文本证据对照）**：`build_dmn_image_only.py` + 跑 `none` 与 `riprune` 0.25。
+>
+> **一键执行**：
+> ```bash
+> cd expriment2 && git pull && source .venv/bin/activate
+> python scripts/apply_avtp_patch.py --check   # 确认是 instrumented
+> python -m unittest discover -s tests -v
+> CUDA_VISIBLE_DEVICES=0 bash scripts/run_attribution_suite.sh
+> ```
+> 跑完把控制台输出的 `=== RESULT BLOCK v2 ===`、`=== MECHANISM PROBE v1 ===` 以及 `runs/dmn_imgonly_*_binary/summary.json` 复制回传。
+
+---
+
+# 历史：Qwen3.7 预检 + SCJ 复现（2026-11-23）
 
 > 本周两个并行 track：
 > A. **Qwen3.7-VL 预检 + DMN 复测**：先过模型/AVTP 兼容性，再 10→40 条。

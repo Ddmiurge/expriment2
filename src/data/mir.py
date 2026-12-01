@@ -35,7 +35,7 @@ def _iter_json(path: Path) -> Iterator[dict]:
         sid = str(it.get("id") or f"{path.stem}_{i:04d}")
         yield {
             "id": sid,
-            "uid": f"{category}__{sid}",
+            "uid": f"{relation}__{category}__{sid}",
             "category": category,
             "relation": relation,
             "instruction": it.get("original_question") or it.get("revised_prompt") or "",

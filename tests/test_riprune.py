@@ -83,6 +83,36 @@ class TestRiprune(unittest.TestCase):
         self.assertEqual(out.visual_pos_masks.shape[1], out.inputs_embeds.shape[1])
         self.assertEqual(out.deepstack_visual_embeds[0].shape[0], 4)
 
+    def test_prune_random_reproducible(self):
+        torch.manual_seed(0)
+        s_len, d, j = 12, 4, 8
+        inputs = torch.randn(1, s_len, d)
+        image_embeds = torch.randn(j, d)
+        positions = torch.tensor([2, 3, 4, 5, 6, 7, 8, 9])
+        mask = torch.zeros(1, s_len, dtype=torch.bool)
+        mask[0, positions] = True
+        position_ids = torch.arange(s_len).view(1, 1, -1).expand(3, 1, -1).clone()
+        attention = torch.ones(1, s_len, dtype=torch.long)
+        deep = [torch.randn(j, d)]
+
+        out1 = prune_predecoder(
+            inputs_embeds=inputs, image_embeds=image_embeds,
+            image_token_positions=positions, image_lengths=[4, 4],
+            position_ids=position_ids, attention_mask=attention,
+            visual_pos_masks=mask, deepstack_visual_embeds=deep,
+            budget=0.5, mode="random", seed=42,
+        )
+        out2 = prune_predecoder(
+            inputs_embeds=inputs, image_embeds=image_embeds,
+            image_token_positions=positions, image_lengths=[4, 4],
+            position_ids=position_ids, attention_mask=attention,
+            visual_pos_masks=mask, deepstack_visual_embeds=deep,
+            budget=0.5, mode="random", seed=42,
+        )
+        self.assertEqual(out1.kept_local, out2.kept_local)
+        self.assertEqual([len(x) for x in out1.kept_local], [2, 2])
+        self.assertEqual(out1.deepstack_visual_embeds[0].shape[0], 4)
+
 
 if __name__ == "__main__":
     unittest.main()
