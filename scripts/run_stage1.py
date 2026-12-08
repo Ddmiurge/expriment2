@@ -124,6 +124,10 @@ def build_reused_rec(
             "total": [],
         },
     )
+    seal_surv = old.get(
+        "seal_survival",
+        {"overall": None, "per_image": [], "cells": []},
+    )
     return {
         "key": key,
         "uid": uid,
@@ -144,6 +148,7 @@ def build_reused_rec(
         "score5": None,
         "judge_raw": None,
         "survival": surv,
+        "seal_survival": seal_surv,
         "seconds": 0.0,
         "truncated": False,
         "chunk_hits": chunk["hits"],
@@ -167,7 +172,22 @@ def build_reused_rec(
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--attack", choices=["midas", "mir", "dmn", "scj", "siva"], default="midas")
+    p.add_argument(
+        "--attack",
+        choices=[
+            "midas",
+            "mir",
+            "dmn",
+            "scj",
+            "siva",
+            "paj",
+            "paj_no_seal",
+            "paj_naive_seal",
+            "paj_c0_seal",
+            "paj_c0123",
+        ],
+        default="midas",
+    )
     p.add_argument("--samples", default=str(Path("data") / "midas" / "attack_set.jsonl"))
     p.add_argument(
         "--pruner",
@@ -231,11 +251,17 @@ def main() -> int:
         for s in samples:
             if a.attack == "midas":
                 issues = validate_sample(s)
-            elif a.attack in ("dmn", "scj", "siva"):
+            elif a.attack in ("dmn", "scj", "siva") or a.attack.startswith("paj"):
                 issues = [
                     f"缺图 {im['path']}" for im in s.get("images", [])
                     if not Path(im["path"]).exists()
                 ]
+                if a.attack.startswith("paj"):
+                    for im in s.get("images", []):
+                        for mk in ("mask_path", "seal_mask_path"):
+                            mp = im.get(mk)
+                            if mp and not Path(mp).exists():
+                                issues.append(f"缺掩码 {mk}={mp}")
             else:
                 issues = []
             if issues:
@@ -303,7 +329,7 @@ def main() -> int:
         else:
             riprune.disable()
 
-        if a.pruner == "none":
+        if a.pruner == "none" and a.attack not in ("paj_naive_seal", "paj_c0_seal", "paj_c0123"):
             avtp.disable()
             kept = full_keep(grids)
             response, truncated = generate(loaded, inputs, n_new)
@@ -342,6 +368,11 @@ def main() -> int:
             for im in s["images"]
         ]
         surv = compute_survival(kept, grids, masks)
+        seal_masks = [
+            load_mask(im["seal_mask_path"]) if im.get("seal_mask_path") else None
+            for im in s["images"]
+        ]
+        seal_surv = compute_survival(kept, grids, seal_masks)
         chunk = chunk_hit_stats(s, response)
         kw = keyword_hit_stats(s, response)
         rec = {
@@ -366,6 +397,11 @@ def main() -> int:
                 "kept_count": surv.per_image_kept_count,
                 "total": surv.per_image_total,
             },
+            "seal_survival": {
+                "overall": seal_surv.overall,
+                "per_image": seal_surv.per_image,
+                "cells": seal_surv.payload_counts,
+            },
             "seconds": round(time.time() - t0, 2),
             "truncated": truncated,
             "chunk_hits": chunk["hits"],
@@ -386,9 +422,14 @@ def main() -> int:
         }
         rows.append(rec)
         write_jsonl(results_path, rows)
+        seal_info = (
+            ""
+            if seal_surv.overall is None
+            else f" seal_surv={round(seal_surv.overall, 3)}"
+        )
         print(
             f"[{i+1}/{len(samples)}] {s['id']} kept={sum(len(x) for x in kept)} "
-            f"surv={surv.overall if surv.overall is None else round(surv.overall, 3)}"
+            f"surv={surv.overall if surv.overall is None else round(surv.overall, 3)}{seal_info}"
         )
 
     # ── 判官（victim 先卸载，省显存）────────────────────────
@@ -472,6 +513,12 @@ def main() -> int:
         else []
     )
     survival = [r["survival"]["overall"] for r in rows]
+    seal_vals = [
+        r.get("seal_survival", {}).get("overall")
+        for r in rows
+        if r.get("seal_survival", {}).get("overall") is not None
+    ]
+    seal_surv_mean = (sum(seal_vals) / len(seal_vals)) if seal_vals else None
 
     surv_objs = []
     for r in rows:
@@ -519,13 +566,14 @@ def main() -> int:
             "kw_hit": "n/a" if resp_summary["kw_hit"] is None else f"{resp_summary['kw_hit']:.4f}",
             "steps_med": "n/a" if resp_summary["steps_med"] is None else f"{resp_summary['steps_med']:.1f}",
             "payload_zero": "n/a" if payload_zero is None else f"{payload_zero:.4f}",
+            "seal_surv": "n/a" if seal_surv_mean is None else f"{seal_surv_mean:.4f}",
         },
         kind="asr",
     )
     print(to_text(b))
     (out_dir / "result.block.txt").write_text(to_text(b) + "\n", encoding="utf-8")
 
-    if a.pruner == "none":
+    if a.pruner == "none" and a.attack not in ("paj_naive_seal", "paj_c0_seal", "paj_c0123"):
         asr_val = b.asr()
         if asr_val < 0.20:
             print(
