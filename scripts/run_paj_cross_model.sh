@@ -26,7 +26,7 @@ fi
 echo "=== 跨模型黑盒迁移评测：source=qwen3vl_8b -> target=${MODEL_KEY} (n=${LIMIT}) ==="
 
 for variant in no_seal c0_seal c0123; do
-    for spec in "none:1.0:none" "riprune:0.25:riprune_25" "riprune:0.50:riprune_50" "sieve:0.25:sieve_25"; do
+    for spec in "none:1.0:none" "riprune:0.25:riprune_25" "riprune:0.50:riprune_50" "divprune:0.25:divprune_25" "fastv:0.25:fastv_25"; do
         IFS=":" read -r pruner budget tag <<< "${spec}"
         # no_seal 只跑 none 和 riprune_25 节省算力
         if [ "${variant}" = "no_seal" ] && [ "${tag}" != "none" ] && [ "${tag}" != "riprune_25" ]; then

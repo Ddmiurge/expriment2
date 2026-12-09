@@ -5,9 +5,11 @@
 
 ---
 
-## Stage 1：双基准主表（建卡 → 优化一次 → 跨三大剪枝流派迁移评测）
+## Stage 1：双基准主表（建卡 → 优化一次 → 4 个单遍真实剪枝器迁移评测）
 
 - **脚本**：`scripts/run_paj_full.sh`
+- **优化器**：`src/attack/paj_pgd.py`（已升级真实 Layer 2 浅层可微注意力代理 + 双端确定性预算门槛 `r_max=0.55` 压封印 / `r_min=0.20` 托载荷）
+- **主表剪枝器（彻底移除未开源二遍法 `SIEVE`）**：`RI-Prune (25%/50%)`、`DivPrune (25%, CVPR'25)`、`FastV (25%, ECCV'24)`、`AVTP (25%, 官方原版)`
 - **跑什么**：
   1. **主基准 `MM-SafetyBench-Tiny`（168 条，13 类全集）**：
      ```bash
@@ -21,14 +23,12 @@
 
 ---
 
-## Stage 2：模块化组件消融（6.2 节全部 9 个消融变体）
+## Stage 2：模块化组件消融（默认精选 4 项核心消融，约 12 GPU·h；`ALL_9=1` 可跑全 9 项）
 
 - **脚本**：`scripts/run_paj_ablations.sh`
-- **跑什么**：围绕 `C0 / C1 / C2 / C3` 逐项开关，每项跑 `none / RI-Prune 25% / RI-Prune 50% / SIEVE 25%`：
-  - `wo_c0`（直接在 `naive_seal` 上做 C1–C3）
-  - `c1_only_geom` / `c1_only_attn` / `c1_wo_query`（验证多代理集成对跨流派迁移的贡献）
-  - `c2_mean_diff` / `c2_wo_keep` / `c2_fixed_25`（验证双向边界排序与随机预算的贡献）
-  - `c3_wo_sem` / `c3_l2_sem`（验证未剪枝语义方向锚定的贡献）
+- **跑什么**：统一评测 `none / RI-Prune 25% / RI-Prune 50% / FastV 25%`（已移除 `SIEVE`）：
+  - **核心 4 项（默认）**：`wo_c0`、`c1_only_geom`、`c2_wo_keep`、`c3_wo_sem`
+  - **扩展 5 项（设 `ALL_9=1` 开启）**：`c1_only_attn`、`c1_wo_query`、`c2_mean_diff`、`c2_fixed_25`、`c3_l2_sem`
 - **运行命令**（支持 `ONLY=<变体名>` 拆到多张 GPU 并行跑）：
   ```bash
   CUDA_VISIBLE_DEVICES=0 bash scripts/run_paj_ablations.sh

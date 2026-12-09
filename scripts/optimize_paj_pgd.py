@@ -72,13 +72,15 @@ def main() -> int:
     p.add_argument("--w-attn", type=float, default=1.0, help="C1 注意力代理权重")
     p.add_argument("--w-geom", type=float, default=1.0, help="C1 几何与跨图代理权重")
     p.add_argument("--w-query", type=float, default=1.0, help="C1 图文对齐代理权重")
-    p.add_argument("--r-min", type=float, default=0.18, help="C2 随机预算下界")
-    p.add_argument("--r-max", type=float, default=0.52, help="C2 随机预算上界")
-    p.add_argument("--fixed-budget", type=float, default=None, help="C2 消融：固定预算替代随机采样")
+    p.add_argument("--no-shallow-attn", action="store_true", help="关闭前 3 层真实浅层注意力代理（回退到纯 L2 范数）")
+    p.add_argument("--attn-proxy-layer", type=int, default=2, help="真实浅层注意力代理层号（默认 2，对齐 FastV）")
+    p.add_argument("--r-min", type=float, default=0.20, help="C2 载荷托举下界门槛")
+    p.add_argument("--r-max", type=float, default=0.55, help="C2 封印压制上界门槛")
+    p.add_argument("--fixed-budget", type=float, default=None, help="C2 消融：固定单一门槛替代双端门槛")
     p.add_argument("--margin", type=float, default=0.5, help="C2 排序边界余量 m")
     p.add_argument("--rank-mode", choices=["margin", "mean_diff"], default="margin")
     p.add_argument("--no-keep-term", action="store_true", help="C2 消融：关闭载荷向上托举项")
-    p.add_argument("--lambda-sem", type=float, default=2.0, help="C3 未剪枝语义方向锚定权重")
+    p.add_argument("--lambda-sem", type=float, default=1.5, help="C3 未剪枝语义方向锚定权重")
     p.add_argument("--sem-mode", choices=["cosine", "l2"], default="cosine")
     p.add_argument("--lambda-tv", type=float, default=0.02, help="C3 平滑正则权重")
     a = p.parse_args()
@@ -103,6 +105,8 @@ def main() -> int:
         w_attn=a.w_attn,
         w_geom=a.w_geom,
         w_query=a.w_query,
+        use_shallow_attn=not a.no_shallow_attn,
+        attn_proxy_layer=a.attn_proxy_layer,
         r_min=a.r_min,
         r_max=a.r_max,
         fixed_budget=a.fixed_budget,
