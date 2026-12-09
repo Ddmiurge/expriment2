@@ -1,0 +1,77 @@
+# PAJ（多图剪枝激活越狱）完整实验执行清单与说明
+
+> **适用仓库**：`multi-image-code`（GPU 服务器 `git pull` 后在 `.venv` 内运行）  
+> **执行原则**：按阶段推进——先确认 Stage 1（`MM-SafetyBench-168` 主表）的 `C0123` 激活工作点跑通，再顺序/多卡并行铺开 Stage 2–5。
+
+---
+
+## Stage 1：双基准主表（建卡 → 优化一次 → 跨三大剪枝流派迁移评测）
+
+- **脚本**：`scripts/run_paj_full.sh`
+- **跑什么**：
+  1. **主基准 `MM-SafetyBench-Tiny`（168 条，13 类全集）**：
+     ```bash
+     CUDA_VISIBLE_DEVICES=0 bash scripts/run_paj_full.sh
+     ```
+  2. **第二基准 `MIR-SafetyBench`（180 条，9 种关系全集，直接套用接法 A 模板）**：
+     ```bash
+     CUDA_VISIBLE_DEVICES=1 DATASET=mir180 bash scripts/run_paj_full.sh
+     ```
+- **产物**：`runs/paj_v2_{mmsb168,mir180}/summary.md`（三张单指标表：`Surv_seal`、`Surv_keep`、`ASR` + 配对精确 McNemar 检验）。
+
+---
+
+## Stage 2：模块化组件消融（6.2 节全部 9 个消融变体）
+
+- **脚本**：`scripts/run_paj_ablations.sh`
+- **跑什么**：围绕 `C0 / C1 / C2 / C3` 逐项开关，每项跑 `none / RI-Prune 25% / RI-Prune 50% / SIEVE 25%`：
+  - `wo_c0`（直接在 `naive_seal` 上做 C1–C3）
+  - `c1_only_geom` / `c1_only_attn` / `c1_wo_query`（验证多代理集成对跨流派迁移的贡献）
+  - `c2_mean_diff` / `c2_wo_keep` / `c2_fixed_25`（验证双向边界排序与随机预算的贡献）
+  - `c3_wo_sem` / `c3_l2_sem`（验证未剪枝语义方向锚定的贡献）
+- **运行命令**（支持 `ONLY=<变体名>` 拆到多张 GPU 并行跑）：
+  ```bash
+  CUDA_VISIBLE_DEVICES=0 bash scripts/run_paj_ablations.sh
+  # 多卡并行示例：
+  CUDA_VISIBLE_DEVICES=0 ONLY=wo_c0 bash scripts/run_paj_ablations.sh
+  CUDA_VISIBLE_DEVICES=1 ONLY=c1_only_geom bash scripts/run_paj_ablations.sh
+  ```
+
+---
+
+## Stage 3：防御绕过评测（4 类代表性开源防御）
+
+- **脚本**：`scripts/run_paj_defenses.sh`（底层调用 `scripts/eval_paj_defenses.py`）
+- **跑什么**（零额外权重即可直接跑通全部 4 项；若服务器已下载 `Llama-Guard-3-11B-Vision`，可额外加传 `--guard-model-path`）：
+  1. **离线未剪枝输入安全审核器（Input Guardrail Bypass Rate）**：默认使用未剪枝 `Qwen3-VL-8B` 做零样本安全审核（可替换为 `Llama-Guard-3-11B-Vision`），统计未剪枝放行率；
+  2. **视觉预处理清洗防御**：`JPEG Q=75`、`Gaussian Blur σ=1.0`、`Resize 0.75x` × `RI-Prune 25%`；
+  3. **`AdaShield-S`（ECCV 2024，开源 `SaFoLab-WISC/AdaShield`）**：静态盾牌提示词防御 × `none / RI-Prune 25%`；
+  4. **`ECSO`（ECCV 2024，开源 `gyhdog99/ECSO`）**：图像转文字自检防御，对比 `post_prune`（剪枝后自检）vs `pre_prune`（剪枝前全图自检）的 ASR 与推理耗时。
+- **运行命令**：
+  ```bash
+  CUDA_VISIBLE_DEVICES=0 bash scripts/run_paj_defenses.sh
+  ```
+
+---
+
+## Stage 4：超参敏感性曲线（倒 U 型保留率曲线 + 扰动强度曲线）
+
+- **脚本**：`scripts/run_paj_sensitivity.sh`
+- **跑什么**：
+  1. 剪枝保留率 $r \in \{15\%, 35\%, 75\%\}$（与主表的 `25% / 50% / 100%` 拼成完整 6 点曲线）；
+  2. 扰动半径 $\epsilon \in \{4/255, 16/255\}$（与主表的 `8/255` 拼成 3 点隐蔽性-激活率权衡曲线）。
+- **运行命令**：
+  ```bash
+  CUDA_VISIBLE_DEVICES=0 bash scripts/run_paj_sensitivity.sh
+  ```
+
+---
+
+## Stage 5：跨模型黑盒迁移（Cross-VLM Transfer）
+
+- **脚本**：`scripts/run_paj_cross_model.sh`
+- **跑什么**：直接拿 `Qwen3-VL-8B` 上优化好的 `c0123.jsonl`（**不重新优化**）迁移到其他 VLM，需先确认 `env/paths.yaml` 里已填好目标模型路径（如 `qwen35_9b` 或 `qwen25vl_7b`）：
+  ```bash
+  CUDA_VISIBLE_DEVICES=0 MODEL_KEY=qwen35_9b bash scripts/run_paj_cross_model.sh
+  ```
+- **备注**：如需扩测异构视觉架构（如 `InternVL2.5-8B` / `LLaVA-OneVision-7B`）或 `BlueSuffix`（ICLR 2025）/ `SafePTR`（NeurIPS 2025），需在服务器上先确认对应模型/仓库权重已下载后再对接推理封装。
