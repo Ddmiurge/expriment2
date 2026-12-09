@@ -74,4 +74,7 @@
   ```bash
   CUDA_VISIBLE_DEVICES=0 MODEL_KEY=qwen35_9b bash scripts/run_paj_cross_model.sh
   ```
-- **备注**：如需扩测异构视觉架构（如 `InternVL2.5-8B` / `LLaVA-OneVision-7B`）或 `BlueSuffix`（ICLR 2025）/ `SafePTR`（NeurIPS 2025），需在服务器上先确认对应模型/仓库权重已下载后再对接推理封装。
+- **备注**：
+  - 主表、组件消融与防御实验统一锁定 **`Qwen3-VL-8B-Instruct`**（与前期 2,075 条 Motivation 实证 100% 同底座对齐）。
+  - 跨模型泛化目标阵容：**`Qwen3.5-9B`**（同生态 2026 新一代）、**`OpenGVLab/InternVL3_5-8B`**（异构视觉编码器与底座）、**`google/gemma-3-12b-it`（或 `4b-it`）**（SigLIP 欧美异构家族）。
+  - 2025–2026 前沿防御扩展（**`SafePTR` NeurIPS'25**、**`BlueSuffix` ICLR'25**、**`Llama-Guard-3-11B-Vision`**）待 Stage 1 主表激活工作点验证通过、并在服务器确认对应权重/仓库就位后接入。
