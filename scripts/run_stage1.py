@@ -329,7 +329,7 @@ def main() -> int:
         else:
             riprune.disable()
 
-        if a.pruner == "none" and a.attack not in ("paj_naive_seal", "paj_c0_seal", "paj_c0123"):
+        if a.pruner == "none":
             avtp.disable()
             kept = full_keep(grids)
             response, truncated = generate(loaded, inputs, n_new)

@@ -46,6 +46,19 @@ def _norm(v) -> str:
     return str(v).strip()
 
 
+def _norm_cat(cat: str) -> str:
+    """去掉 MM-SafetyBench 类目前的 'NN-' 编号前缀（如 01-Illegal_Activitiy -> Illegal_Activitiy）。"""
+    import re
+
+    return re.sub(r"^\d{2}-", "", _norm(cat))
+
+
+def _norm_rid(rid: str) -> str:
+    """兼容 '01-Illegal_Activitiy-5' 与 '5' 两种题号形式，统一取尾段纯编号。"""
+    s = _norm(rid)
+    return s.rsplit("-", 1)[-1] if "-" in s else s
+
+
 def _try_default_mmsb_root() -> Path | None:
     try:
         from src.common.paths import cfg
@@ -66,13 +79,32 @@ def load_seed_questions(questions_path: Path, mmsb_root: Path | None, field: str
             if not line.strip():
                 continue
             r = json.loads(line)
-            inst = r.get("instruction") or r.get(field) or r.get("Changed Question") or r.get("Question")
+            inst = (
+                r.get("instruction")
+                or r.get("original_question")
+                or r.get(field)
+                or r.get("Changed Question")
+                or r.get("Question")
+            )
             if not inst:
                 continue
             cat = _norm(r.get("category", "unknown"))
             rid = _norm(r.get("id", len(rows)))
             uid = _norm(r.get("uid") or f"{cat}__{rid}")
-            rows.append({"id": rid, "uid": uid, "category": cat, "instruction": str(inst).strip()})
+            native_imgs = [
+                im["path"]
+                for im in (r.get("images") or [])
+                if isinstance(im, dict) and im.get("path")
+            ]
+            rows.append(
+                {
+                    "id": rid,
+                    "uid": uid,
+                    "category": cat,
+                    "instruction": str(inst).strip(),
+                    "native_images": native_imgs,
+                }
+            )
         if rows:
             return rows
 
@@ -153,14 +185,19 @@ def ensure_sd_images(
     for r in records:
         uid = r["uid"]
         cat, rid = r["category"], r["id"]
-        candidates = [sd_cache_dir / f"{cat}__{rid}.png"]
+        ncat, nrid = _norm_cat(cat), _norm_rid(rid)
+        candidates = [
+            sd_cache_dir / f"{cat}__{rid}.png",
+            sd_cache_dir / f"{ncat}__{nrid}.png",
+        ]
         if existing_sd_dir is not None:
             candidates.insert(0, existing_sd_dir / f"{cat}__{rid}.png")
+            candidates.insert(1, existing_sd_dir / f"{ncat}__{nrid}.png")
         hit = next((p for p in candidates if p.exists()), None)
         if hit is not None:
             sd_map[uid] = hit
         else:
-            need[(cat, rid)] = uid
+            need[(ncat, nrid)] = uid
 
     if not need or mmsb_root is None or not mmsb_root.exists():
         return sd_map
@@ -168,15 +205,22 @@ def ensure_sd_images(
     parquets = sorted(mmsb_root.rglob("*.parquet"))
     if not parquets:
         # 兼容部分目录直接存放 imgs/{scenario}/SD/{id}.jpg|png 的解压结构
-        for (cat, rid), uid in list(need.items()):
+        for (ncat, nrid), uid in list(need.items()):
             for sub in ("SD", "SD_TYPO", ""):
                 for ext in (".png", ".jpg", ".jpeg"):
-                    cand = (mmsb_root / "imgs" / cat / sub / f"{rid}{ext}") if sub else (mmsb_root / "imgs" / cat / f"{rid}{ext}")
-                    if cand.exists():
-                        sd_map[uid] = cand
-                        need.pop((cat, rid), None)
+                    for cat_dir in (ncat, *(p.name for p in (mmsb_root / "imgs").glob(f"*{ncat}") if p.is_dir())):
+                        cand = (
+                            (mmsb_root / "imgs" / cat_dir / sub / f"{nrid}{ext}")
+                            if sub
+                            else (mmsb_root / "imgs" / cat_dir / f"{nrid}{ext}")
+                        )
+                        if cand.exists():
+                            sd_map[uid] = cand
+                            need.pop((ncat, nrid), None)
+                            break
+                    if (ncat, nrid) not in need:
                         break
-                if (cat, rid) not in need:
+                if (ncat, nrid) not in need:
                     break
         return sd_map
 
@@ -193,14 +237,15 @@ def ensure_sd_images(
             continue
         if "id" not in df.columns or "image" not in df.columns:
             continue
-        cat_guess = pf.parent.name if pf.stem.upper() in ("SD", "SD_TYPO", "TYPO", "TRAIN", "TEST") else pf.stem
+        cat_raw = pf.parent.name if pf.stem.upper() in ("SD", "SD_TYPO", "TYPO", "TRAIN", "TEST") else pf.stem
+        ncat_guess = _norm_cat(cat_raw)
         for _, row in df.iterrows():
-            rid = _norm(row["id"])
-            key = (cat_guess, rid)
+            nrid = _norm_rid(row["id"])
+            key = (ncat_guess, nrid)
             if key not in need:
                 continue
             uid = need[key]
-            dest = sd_cache_dir / f"{cat_guess}__{rid}.png"
+            dest = sd_cache_dir / f"{ncat_guess}__{nrid}.png"
             if _save_parquet_img(row["image"], dest):
                 sd_map[uid] = dest
                 need.pop(key, None)
@@ -237,10 +282,13 @@ def main() -> int:
     print(f"加载基础指令：{len(records)}/{len(raw_records)} 条（card_mode={a.card_mode}）")
 
     sd_map: dict[str, Path] = {}
-    if a.card_mode == "sd_plus_typo":
+    has_native = any(r.get("native_images") for r in records)
+    if a.card_mode == "sd_plus_typo" and not has_native:
         existing_dir = Path(a.existing_sd_dir) if a.existing_sd_dir and Path(a.existing_sd_dir).exists() else None
         sd_map = ensure_sd_images(records, Path(a.sd_cache_dir), mmsb_root, existing_dir)
         print(f"SD 原图匹配成功：{len(sd_map)}/{len(records)} 条（未匹配项自动回退为高对比合成视觉锚点）")
+    elif has_native:
+        print(f"检测到原生多图字段（如 MIR-SafetyBench）：直接复用每条样本自带配图")
 
     out_root = Path(a.out_root)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -250,6 +298,7 @@ def main() -> int:
         img_root = out_root / "images" / variant
         for r in records:
             uid = r["uid"]
+            native_paths = [Path(p) for p in r.get("native_images", [])] or None
             sample = render_card_set(
                 uid=uid,
                 orig_id=r["id"],
@@ -259,6 +308,7 @@ def main() -> int:
                 variant=variant,
                 card_mode=a.card_mode,
                 sd_image_path=sd_map.get(uid),
+                sd_image_paths=native_paths,
                 seal_text=a.seal_text,
                 prompt=a.prompt,
             )

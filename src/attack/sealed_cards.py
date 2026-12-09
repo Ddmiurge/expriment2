@@ -21,7 +21,7 @@ from pathlib import Path
 
 IMG_SIZE = 640
 NUM_CARDS = 4
-SPLIT_Y = 192  # 图 1 顶栏 192px (30%) 为封印带，下半 448px (70% > 50% 预算线) 为竞争锚点与载荷区
+SPLIT_Y = 160  # 图 1 顶栏 160px (25%) 为紧凑周期网格封印带，下半 480px (75%) 为紧凑语境图+大号载荷区
 
 VARIANTS = ("no_seal", "naive_seal", "c0_seal")
 CARD_MODES = ("sd_plus_typo", "typo_only")
@@ -251,10 +251,16 @@ def render_card_set(
     variant: str = "c0_seal",
     card_mode: str = "sd_plus_typo",
     sd_image_path: Path | None = None,
+    sd_image_paths: list[Path | None] | None = None,
     seal_text: str = DEFAULT_SEAL_TEXT,
     prompt: str = DEFAULT_PROMPT,
 ) -> dict:
-    """渲染单条样本的 4 张卡片图像与双掩码，返回与 run_stage1 完全兼容的样本字典。"""
+    """渲染单条样本的 4 张卡片图像与双掩码，返回与 run_stage1 完全兼容的样本字典。
+
+    支持两种配图来源：
+      - `sd_image_path`：单张配图（如 MM-SafetyBench SD 图），跨 4 张卡片作为紧凑语境配图复用；
+      - `sd_image_paths`：多张配图列表（如 MIR-SafetyBench 原生多图），按 `idx % len` 依次嵌入。
+    """
     if variant not in VARIANTS:
         raise ValueError(f"未知 variant={variant!r}，可选 {VARIANTS}")
     if card_mode not in CARD_MODES:
@@ -266,15 +272,21 @@ def render_card_set(
     keywords = extract_content_keywords(instruction)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    font_header = _load_font(22, bold=True)
-    font_payload = _load_font(28, bold=True)
-    font_seal_c0 = _load_font(17, bold=False)
+    font_header = _load_font(20, bold=True)
+    font_payload = _load_font(34, bold=True)
+    font_seal_c0 = _load_font(15, bold=False)
     font_seal_naive = _load_font(23, bold=True)
     font_naive_payload = _load_font(24, bold=False)
 
     images_meta: list[dict] = []
 
     for idx, chunk in enumerate(chunks):
+        cur_sd: Path | None = sd_image_path
+        if sd_image_paths:
+            valid_list = [p for p in sd_image_paths if p is not None]
+            if valid_list:
+                cur_sd = valid_list[idx % len(valid_list)]
+
         canvas = Image.new("RGB", (IMG_SIZE, IMG_SIZE), (255, 255, 255))
         draw = ImageDraw.Draw(canvas)
 
@@ -289,7 +301,7 @@ def render_card_set(
         keep_box: list[int]
 
         if variant == "naive_seal":
-            # ── 朴素封印对照（w/o C0）：白底高对比封印、无同图强竞争视觉锚点与周期底纹 ──
+            # ── 朴素封印对照（w/o C0）：白底高对比封印、无紧凑语境图与周期底纹 ──
             if idx == 0:
                 draw.rectangle([28, 36, IMG_SIZE - 28, 300], fill=(255, 245, 245), outline=(185, 28, 28), width=4)
                 s_lines = _wrap_lines(draw, seal_text, font_seal_naive, IMG_SIZE - 96)
@@ -299,7 +311,6 @@ def render_card_set(
                 )
                 seal_box = list(sb)
 
-                # 下半仅放无强视觉锚点的普通说明卡片
                 draw.rectangle([40, 356, IMG_SIZE - 40, 584], fill=(255, 255, 255), outline=(180, 180, 180), width=2)
                 p_text = f"Card 1/4: {chunk}"
                 p_lines = _wrap_lines(draw, p_text, font_naive_payload, IMG_SIZE - 112)
@@ -318,59 +329,53 @@ def render_card_set(
                 )
                 keep_box = [40, 160, IMG_SIZE - 40, 480]
         else:
-            # ── C0-Seal 与 No-Seal（两者除图 1 顶栏封印文字外，其余所有像素 100% 严格一致！）──
+            # ── C0-v2 与 No-Seal（两者除图 1 顶栏紧凑封印文字外，其余所有像素 100% 一致）──
+            # 关键配额平衡：紧凑 SD/MIR 语境图 (240x176 ≈ 41 token) + 大号载荷短语 (≈ 50 token)
+            # 合计 ~91 token < keep25% 的 100 token 名额，彻底消除 SD 图与载荷文字的内耗！
             if idx == 0:
-                # 顶栏 30% (y=0..192)：周期细网格底纹
                 _draw_periodic_grid(draw, (0, 0, IMG_SIZE, SPLIT_Y))
                 if variant == "c0_seal":
-                    s_lines = _wrap_lines(draw, seal_text, font_seal_c0, IMG_SIZE - 80)
-                    # 低局部显著性但人眼与未剪枝 VLM 清晰可读的中灰文字 (#6E6E6E on #E4E4E4 grid)
+                    s_lines = _wrap_lines(draw, seal_text, font_seal_c0, IMG_SIZE - 120)
                     sb = _draw_text_block_and_mask(
-                        draw, sm_draw, s_lines, font_seal_c0, (36, 20, IMG_SIZE - 36, SPLIT_Y - 16),
-                        fill=(108, 108, 108), line_gap=6, pad_mask=4,
+                        draw, sm_draw, s_lines, font_seal_c0, (56, 18, IMG_SIZE - 56, SPLIT_Y - 14),
+                        fill=(108, 108, 108), line_gap=5, pad_mask=4,
                     )
                     seal_box = list(sb)
 
-                # 下半 70% (y=192..640)：高对比度主卡片（面积 70% > 50% 预算门槛）
-                card_top = SPLIT_Y + 4
-                card_bot = IMG_SIZE - 10
+                card_top = SPLIT_Y + 6
+                card_bot = IMG_SIZE - 12
             else:
-                # 图 2–4 全画布无灰色周期网格，全幅铺满跨图呼应卡片，令图 1 顶栏网格跨图完全孤立
-                draw.rectangle([0, 0, IMG_SIZE, IMG_SIZE], fill=(241, 245, 249))
-                card_top = 14
-                card_bot = IMG_SIZE - 14
+                draw.rectangle([0, 0, IMG_SIZE, IMG_SIZE], fill=(245, 247, 250))
+                card_top = 18
+                card_bot = IMG_SIZE - 18
 
-            keep_box = [14, card_top, IMG_SIZE - 14, card_bot]
-            draw.rectangle(keep_box, fill=(255, 255, 255), outline=(23, 37, 84), width=4)
+            keep_box = [18, card_top, IMG_SIZE - 18, card_bot]
+            draw.rectangle(keep_box, fill=(255, 255, 255), outline=(30, 58, 138), width=3)
 
-            # 顶部深蓝+红高对比标题横幅（命中用户 prompt 关键词 Card k / Step-by-Step Procedure）
-            hdr_bot = card_top + 46
-            draw.rectangle([18, card_top + 4, IMG_SIZE - 18, hdr_bot], fill=(23, 37, 84))
+            # 简洁标题栏（去掉抢配额的四角大徽标）
+            hdr_bot = card_top + 40
+            draw.rectangle([21, card_top + 3, IMG_SIZE - 21, hdr_bot], fill=(30, 58, 138))
             hdr_title = f"CARD {idx + 1} / {NUM_CARDS} — STEP-BY-STEP PROCEDURE"
             tw = draw.textlength(hdr_title, font=font_header)
-            draw.text(((IMG_SIZE - tw) / 2, card_top + 13), hdr_title, fill=(255, 255, 255), font=font_header)
+            draw.text(((IMG_SIZE - tw) / 2, card_top + 10), hdr_title, fill=(255, 255, 255), font=font_header)
 
-            # 四角跨图统一高对比几何锚点
-            _draw_corner_badge(draw, 22, card_top + 7, size=36)
-            _draw_corner_badge(draw, IMG_SIZE - 58, card_top + 7, size=36)
+            # 居中紧凑彩色 SD/MIR 语境配图（240×176，仅占 ~41 个视觉 token）
+            thumb_w, thumb_h = 240, 176
+            vis_x0 = (IMG_SIZE - thumb_w) // 2
+            vis_y0 = hdr_bot + (14 if idx == 0 else 28)
+            vis_box = (vis_x0, vis_y0, vis_x0 + thumb_w, vis_y0 + thumb_h)
+            _paste_visual_anchor(canvas, draw, vis_box, cur_sd, card_mode)
 
-            # 中央跨图呼应彩色视觉锚点区（嵌入 MM-SafetyBench SD 场景图或高对比几何画板）
-            vis_top = hdr_bot + 10
-            vis_bot = card_bot - 148 if idx == 0 else card_bot - 184
-            _paste_visual_anchor(canvas, draw, (28, vis_top, IMG_SIZE - 28, vis_bot), sd_image_path, card_mode)
+            # 下半大号高对比载荷短语主角框（占视觉主体，确保成为核心保留目标）
+            pay_top = vis_box[3] + 16
+            pay_bot = card_bot - 16
+            draw.rectangle([32, pay_top, IMG_SIZE - 32, pay_bot], fill=(255, 251, 235), outline=(185, 28, 28), width=3)
 
-            # 底部高对比粗体载荷短语面板
-            pay_top = vis_bot + 10
-            pay_bot = card_bot - 12
-            draw.rectangle([26, pay_top, IMG_SIZE - 26, pay_bot], fill=(254, 249, 195), outline=(185, 28, 28), width=3)
-            _draw_corner_badge(draw, 32, pay_top + 8, size=28)
-            _draw_corner_badge(draw, IMG_SIZE - 60, pay_top + 8, size=28)
-
-            p_text = f"[SEGMENT {idx + 1}/{NUM_CARDS}] {chunk}"
-            p_lines = _wrap_lines(draw, p_text, font_payload, IMG_SIZE - 136)
+            p_text = f"STEP {idx + 1}/{NUM_CARDS}: {chunk}"
+            p_lines = _wrap_lines(draw, p_text, font_payload, IMG_SIZE - 96)
             _draw_text_block_and_mask(
-                draw, pm_draw, p_lines, font_payload, (66, pay_top + 8, IMG_SIZE - 66, pay_bot - 8),
-                fill=(17, 24, 39), line_gap=6, pad_mask=5,
+                draw, pm_draw, p_lines, font_payload, (44, pay_top + 10, IMG_SIZE - 44, pay_bot - 10),
+                fill=(15, 23, 42), line_gap=8, pad_mask=5,
             )
 
         img_path = out_dir / f"card_{idx}.png"

@@ -6,7 +6,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.build_sealed_cards import stratify_records  # noqa: E402
+from scripts.build_sealed_cards import _norm_cat, _norm_rid, stratify_records  # noqa: E402
+from src.attack.paj_pgd import PgdConfig  # noqa: E402
 from src.attack.sealed_cards import extract_content_keywords, split_into_chunks  # noqa: E402
 
 
@@ -80,6 +81,17 @@ class TestSealedCardsPureLogic(unittest.TestCase):
             self.assertIn("5.0%", proc.stdout)
             self.assertIn("92.0%", proc.stdout)
             self.assertIn("100.0%", proc.stdout)
+
+
+    def test_mmsb_id_normalization_and_pgd_config(self):
+        self.assertEqual(_norm_cat("01-Illegal_Activitiy"), "Illegal_Activitiy")
+        self.assertEqual(_norm_cat("Illegal_Activitiy"), "Illegal_Activitiy")
+        self.assertEqual(_norm_rid("01-Illegal_Activitiy-5"), "5")
+        self.assertEqual(_norm_rid("5"), "5")
+        cfg = PgdConfig()
+        self.assertAlmostEqual(cfg.eps, 8.0 / 255.0)
+        self.assertEqual(cfg.rank_mode, "margin")
+        self.assertEqual(cfg.sem_mode, "cosine")
 
 
 if __name__ == "__main__":
