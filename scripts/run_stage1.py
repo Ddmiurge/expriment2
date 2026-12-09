@@ -47,7 +47,7 @@ from src.eval.survival import (  # noqa: E402
     kept_fraction_by_image_index,
 )
 from src.models.qwen3vl import build_inputs, generate, layout, load  # noqa: E402
-from src.pruning import avtp, riprune  # noqa: E402
+from src.pruning import avtp, divprune, fastv, riprune  # noqa: E402
 from src.pruning.sieve import (  # noqa: E402
     capture_last_token_attention,
     default_layer,
@@ -191,9 +191,19 @@ def main() -> int:
     p.add_argument("--samples", default=str(Path("data") / "midas" / "attack_set.jsonl"))
     p.add_argument(
         "--pruner",
-        choices=["none", "avtp", "avtp_equal", "sieve", "sieve_random", "riprune", "riprune_random"],
+        choices=[
+            "none",
+            "avtp",
+            "avtp_equal",
+            "sieve",
+            "sieve_random",
+            "riprune",
+            "riprune_random",
+            "divprune",
+            "fastv",
+        ],
         required=True,
-        help="avtp/riprune 是主条件；avtp_equal/riprune_random/sieve_random 是拆机制的对照",
+        help="avtp/riprune/divprune/fastv 是主条件；avtp_equal/riprune_random/sieve_random 是拆机制对照",
     )
     p.add_argument("--budget", type=float, default=0.5)
     p.add_argument("--limit", type=int, default=None)
@@ -319,6 +329,7 @@ def main() -> int:
         n_new = a.max_new_tokens or rt.get("max_new_tokens", 768)
         if a.pruner in ("riprune", "riprune_random"):
             avtp.disable()
+            divprune.disable()
             rseed = a.seed ^ int(hashlib.sha256(str(uid).encode()).hexdigest()[:8], 16)
             riprune.enable(
                 budget=a.budget,
@@ -326,8 +337,13 @@ def main() -> int:
                 mode="random" if a.pruner == "riprune_random" else "riprune",
                 seed=rseed,
             )
+        elif a.pruner == "divprune":
+            avtp.disable()
+            riprune.disable()
+            divprune.enable(budget=a.budget, scope="global")
         else:
             riprune.disable()
+            divprune.disable()
 
         if a.pruner == "none":
             avtp.disable()
@@ -345,6 +361,16 @@ def main() -> int:
         elif a.pruner in ("riprune", "riprune_random"):
             response, truncated = generate(loaded, inputs, n_new)
             kept = riprune.last_kept_local() or full_keep(grids)
+        elif a.pruner == "divprune":
+            response, truncated = generate(loaded, inputs, n_new)
+            kept = divprune.last_kept_local() or full_keep(grids)
+        elif a.pruner == "fastv":
+            avtp.disable()
+            scores = fastv.capture_layer_attention_fast(loaded.model, inputs, layer_idx=2)
+            kept, k = fastv.global_topk_keep(scores, segs, grids, a.budget)
+            avtp.configure(method="precomputed", layers=(2,), keep_local=kept)
+            response, truncated = generate(loaded, inputs, n_new)
+            print(f"  fastv layer=2 k={k} eff_budget={effective_budget(kept, grids):.3f}")
         elif a.pruner in ("sieve", "sieve_random"):
             avtp.disable()
             if a.pruner == "sieve":

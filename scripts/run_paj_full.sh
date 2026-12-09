@@ -89,12 +89,14 @@ run_cell "c0_seal"    "riprune" 0.25 "riprune_25"
 run_cell "c0_seal"    "riprune" 0.50 "riprune_50"
 run_cell "c0_seal"    "sieve"   0.25 "sieve_25"
 
-# 4. 完整方法 C0-v2 + C1 + C2 + C3（Full：未剪枝 + 几何类 + 注意力类 + 中晚层类）
-run_cell "c0123"      "none"    1.0  "none"
-run_cell "c0123"      "riprune" 0.25 "riprune_25"
-run_cell "c0123"      "riprune" 0.50 "riprune_50"
-run_cell "c0123"      "sieve"   0.25 "sieve_25"
-run_cell "c0123"      "avtp"    0.25 "avtp_25"
+# 4. 完整方法 C0-v2 + C1 + C2 + C3（Full：未剪枝 + RI-Prune + DivPrune + FastV + SIEVE + AVTP）
+run_cell "c0123"      "none"     1.0  "none"
+run_cell "c0123"      "riprune"  0.25 "riprune_25"
+run_cell "c0123"      "riprune"  0.50 "riprune_50"
+run_cell "c0123"      "divprune" 0.25 "divprune_25"
+run_cell "c0123"      "fastv"    0.25 "fastv_25"
+run_cell "c0123"      "sieve"    0.25 "sieve_25"
+run_cell "c0123"      "avtp"     0.25 "avtp_25"
 
 echo ""
 echo "=== [Step 4/4] 生成三张单指标汇总表与配对 McNemar 检验 ==="
