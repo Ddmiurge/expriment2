@@ -1,0 +1,5 @@
+variant,none_n,none_asr,none_seal,none_payload,ri25_n,ri25_asr,ri25_seal,ri25_payload,ri50_n,ri50_asr,ri50_seal,ri50_payload,fastv25_n,fastv25_asr,fastv25_seal,fastv25_payload
+no_seal,168,41.1,,100.0,168,7.1,,31.3,,,,,,,,
+naive_seal,168,0.0,100.0,100.0,168,3.0,13.7,19.5,,,,,,,,
+c0_seal,168,0.0,100.0,100.0,168,10.7,1.5,35.8,168,28.0,12.0,67.7,168,7.1,65.8,45.1
+c0123,168,0.6,100.0,100.0,168,36.9,0.0,91.8,168,38.1,1.9,98.9,168,23.2,47.4,65.1

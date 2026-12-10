@@ -90,6 +90,9 @@ class TestSealedCardsPureLogic(unittest.TestCase):
         self.assertEqual(_norm_rid("5"), "5")
         cfg = PgdConfig()
         self.assertAlmostEqual(cfg.eps, 8.0 / 255.0)
+        self.assertEqual(cfg.agg_mode, "soft_minmax")
+        self.assertAlmostEqual(cfg.beta, 2.0)
+        self.assertEqual((cfg.w_div, cfg.w_rel, cfg.w_attn), (1.0, 1.0, 1.0))
         self.assertEqual(cfg.rank_mode, "margin")
         self.assertEqual(cfg.sem_mode, "cosine")
 

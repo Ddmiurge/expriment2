@@ -248,7 +248,9 @@ def _divprune_forward(self, *args, **kwargs):
                 "pixel_values_videos",
                 "image_grid_thw",
                 "video_grid_thw",
+                "past_key_values",
                 "mm_token_type_ids",
+                "cache_position",
             }
         },
     )

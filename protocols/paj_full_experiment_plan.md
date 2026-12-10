@@ -5,11 +5,11 @@
 
 ---
 
-## Stage 1：双基准主表（建卡 → 优化一次 → 4 个单遍真实剪枝器迁移评测）
+## Stage 1：双基准主表（PAJ v4：正交三视角 + 对数空间浅层注意力 + Soft-MinMax 无偏最优化）
 
 - **脚本**：`scripts/run_paj_full.sh`
-- **优化器**：`src/attack/paj_pgd.py`（已升级真实 Layer 2 浅层可微注意力代理 + 双端确定性预算门槛 `r_max=0.55` 压封印 / `r_min=0.20` 托载荷）
-- **主表剪枝器（彻底移除未开源二遍法 `SIEVE`）**：`RI-Prune (25%/50%)`、`DivPrune (25%, CVPR'25)`、`FastV (25%, ECCV'24)`、`AVTP (25%, 官方原版)`
+- **优化器**：`src/attack/paj_pgd.py`（v4 升级：① `div / rel / attn` 1:1:1 正交三视角；② Layer-2 单行 `float32` 对数注意力早停，原生省显存跑进 24GB 卡，无需降 `bf16`；③ 作用域匹配全局/单图双端门槛 + `Soft-MinMax` 最差视角自适应聚焦；自动秒级复用 `v3/v2` 已跑完的 `no_seal / naive_seal / c0_seal` 干净基线格，仅重跑 `c0123_v4`）
+- **主表剪枝器**：`RI-Prune (25%/50%)`、`DivPrune (25%, CVPR'25，已合入两处修复)`、`FastV (25%, ECCV'24)`、`AVTP (25%, 官方原版)`
 - **跑什么**：
   1. **主基准 `MM-SafetyBench-Tiny`（168 条，13 类全集）**：
      ```bash

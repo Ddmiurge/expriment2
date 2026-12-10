@@ -1,21 +1,17 @@
 #!/usr/bin/env python3
-"""运行组件 C1+C2+C3 多代理集成 PGD 微扰优化，将 C0（或 Naive）卡片升级为剪枝激活对抗样本。
+"""运行 PAJ v4（正交三视角 + 作用域匹配 + Soft-MinMax）无偏 PGD 微扰优化。
 
 特性：
-  - 支持断点续传（--resume）；
-  - 支持多卡分片并行（--shard-id / --num-shards），随后用 --merge-shards 合并；
-  - 完整暴露 C1/C2/C3 全部消融开关，一套脚本同时支持主实验与 6.2 节全部组件消融！
+  - 原生 24GB 显存友好（Layer-2 单行 float32 对数空间早停注意力，无需外部降精度脚本）；
+  - 实时打印 rel / div / attn 三个独立视角的 25% 预估封印与载荷存活率，直观检验无偏性；
+  - 支持断点续传（--resume）与多卡分片（--shard-id / --num-shards）；
+  - 完整暴露 C1/C2/C3 消融开关（含 --agg-mode rank_of_sum 退化回 v3 对照）。
 
 用法：
-    # 单卡优化全集 168 条（约 10-12 分钟）：
     CUDA_VISIBLE_DEVICES=0 python scripts/optimize_paj_pgd.py \
-        --samples data/paj_168/c0_seal.jsonl \
-        --out data/paj_168/c0123.jsonl \
-        --out-dir data/paj_168/images/c0123
-
-    # 多卡分片加速（如 2 张卡并行，每卡约 5 分钟）：
-    CUDA_VISIBLE_DEVICES=0 python scripts/optimize_paj_pgd.py --samples ... --shard-id 0 --num-shards 2 ...
-    CUDA_VISIBLE_DEVICES=1 python scripts/optimize_paj_pgd.py --samples ... --shard-id 1 --num-shards 2 ...
+        --samples data/paj_v2_mmsb168/c0_seal.jsonl \
+        --out data/paj_v2_mmsb168/c0123_v4.jsonl \
+        --out-dir data/paj_v2_mmsb168/images/c0123_v4
 """
 
 from __future__ import annotations
@@ -53,8 +49,8 @@ def _write_jsonl(path: Path, rows: list[dict]) -> None:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--samples", required=True, help="输入 JSONL（如 data/paj_168/c0_seal.jsonl）")
-    p.add_argument("--out", required=True, help="输出微扰后的 JSONL（如 data/paj_168/c0123.jsonl）")
+    p.add_argument("--samples", required=True, help="输入 JSONL（如 data/paj_v2_mmsb168/c0_seal.jsonl）")
+    p.add_argument("--out", required=True, help="输出微扰后的 JSONL（如 data/paj_v2_mmsb168/c0123_v4.jsonl）")
     p.add_argument("--out-dir", required=True, help="微扰后 PNG 图像保存目录")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--model-key", default="qwen3vl_8b")
@@ -62,27 +58,32 @@ def main() -> int:
     p.add_argument("--min-pixels", type=int, default=224 * 224)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
-    # 分片并行参数
     p.add_argument("--shard-id", type=int, default=0)
     p.add_argument("--num-shards", type=int, default=1)
-    # PGD 与组件 C1/C2/C3 超参（兼作 6.2 消融开关）
-    p.add_argument("--eps", type=float, default=8.0 / 255.0, help="L_inf 像素扰动上限（0..1 空间，默认 8/255）")
-    p.add_argument("--steps", type=int, default=30, help="PGD 迭代步数")
+    # PGD 基础参数
+    p.add_argument("--eps", type=float, default=8.0 / 255.0)
+    p.add_argument("--steps", type=int, default=35)
     p.add_argument("--step-size", type=float, default=None)
-    p.add_argument("--w-attn", type=float, default=1.0, help="C1 注意力代理权重")
-    p.add_argument("--w-geom", type=float, default=1.0, help="C1 几何与跨图代理权重")
-    p.add_argument("--w-query", type=float, default=1.0, help="C1 图文对齐代理权重")
-    p.add_argument("--no-shallow-attn", action="store_true", help="关闭前 3 层真实浅层注意力代理（回退到纯 L2 范数）")
-    p.add_argument("--attn-proxy-layer", type=int, default=2, help="真实浅层注意力代理层号（默认 2，对齐 FastV）")
-    p.add_argument("--r-min", type=float, default=0.20, help="C2 载荷托举下界门槛")
-    p.add_argument("--r-max", type=float, default=0.55, help="C2 封印压制上界门槛")
-    p.add_argument("--fixed-budget", type=float, default=None, help="C2 消融：固定单一门槛替代双端门槛")
-    p.add_argument("--margin", type=float, default=0.5, help="C2 排序边界余量 m")
+    # C1：正交三视角权重（div / rel / attn 1:1:1）
+    p.add_argument("--w-div", type=float, default=1.0, help="C1 纯视觉全局多样性视角权重（针对 DivPrune）")
+    p.add_argument("--w-rel", type=float, default=1.0, help="C1 图文与跨图关系视角权重（针对 RI-Prune）")
+    p.add_argument("--w-attn", type=float, default=1.0, help="C1 对数空间浅层注意力视角权重（针对 FastV）")
+    p.add_argument("--no-shallow-attn", action="store_true", help="关闭前 3 层浅层对数注意力（退化为 L2 范数）")
+    p.add_argument("--attn-proxy-layer", type=int, default=2)
+    # C2：作用域匹配双端门槛 + Soft-MinMax 聚合
+    p.add_argument("--r-min", type=float, default=0.20)
+    p.add_argument("--r-max", type=float, default=0.55)
+    p.add_argument("--fixed-budget", type=float, default=None)
+    p.add_argument("--margin", type=float, default=0.5)
+    p.add_argument("--agg-mode", choices=["soft_minmax", "mean", "rank_of_sum"], default="soft_minmax")
+    p.add_argument("--beta", type=float, default=2.0, help="Soft-MinMax 温度 β")
     p.add_argument("--rank-mode", choices=["margin", "mean_diff"], default="margin")
-    p.add_argument("--no-keep-term", action="store_true", help="C2 消融：关闭载荷向上托举项")
-    p.add_argument("--lambda-sem", type=float, default=1.5, help="C3 未剪枝语义方向锚定权重")
+    p.add_argument("--no-keep-term", action="store_true")
+    p.add_argument("--no-global-scope", action="store_true", help="C2 消融：关闭跨图全局门槛，退化为单图门槛")
+    # C3：未剪枝语义方向锚定与平滑正则
+    p.add_argument("--lambda-sem", type=float, default=1.5)
     p.add_argument("--sem-mode", choices=["cosine", "l2"], default="cosine")
-    p.add_argument("--lambda-tv", type=float, default=0.02, help="C3 平滑正则权重")
+    p.add_argument("--lambda-tv", type=float, default=0.02)
     a = p.parse_args()
 
     set_seed(a.seed)
@@ -102,17 +103,20 @@ def main() -> int:
         eps=a.eps,
         steps=a.steps,
         step_size=a.step_size,
+        w_div=a.w_div,
+        w_rel=a.w_rel,
         w_attn=a.w_attn,
-        w_geom=a.w_geom,
-        w_query=a.w_query,
         use_shallow_attn=not a.no_shallow_attn,
         attn_proxy_layer=a.attn_proxy_layer,
         r_min=a.r_min,
         r_max=a.r_max,
         fixed_budget=a.fixed_budget,
         margin=a.margin,
+        agg_mode=a.agg_mode,
+        beta=a.beta,
         rank_mode=a.rank_mode,
         use_keep_term=not a.no_keep_term,
+        use_global_scope=not a.no_global_scope,
         lambda_sem=a.lambda_sem,
         sem_mode=a.sem_mode,
         lambda_tv=a.lambda_tv,
@@ -139,7 +143,10 @@ def main() -> int:
                 max_pixels=a.max_pixels,
                 min_pixels=a.min_pixels,
             )
-            print(f"视觉代理模型已加载：{a.model_key}（仅反传 Vision Encoder + Projector）")
+            print(
+                f"PAJ v4 代理模型已加载：{a.model_key} "
+                f"(agg={a.agg_mode}, beta={a.beta}, steps={a.steps}, w=[div:{a.w_div},rel:{a.w_rel},attn:{a.w_attn}])"
+            )
 
         t0 = time.time()
         new_s, diag = optimize_sample_pgd(
@@ -157,10 +164,10 @@ def main() -> int:
         _write_jsonl(out_path, out_rows)
 
         print(
-            f"[{i + 1}/{len(samples)}] {uid} ({dt:.1f}s) "
-            f"L_rank={diag['loss_rank']:.3f} cos={diag['seal_cos_sim']:.3f} "
-            f"est25(seal={diag['surrogate_seal_surv25']:.2f}, keep={diag['surrogate_keep_surv25']:.2f}) "
-            f"est50(seal={diag['surrogate_seal_surv50']:.2f}, keep={diag['surrogate_keep_surv50']:.2f})"
+            f"[{i + 1}/{len(samples)}] {uid} ({dt:.1f}s) L={diag['loss_rank']:.3f} cos={diag['seal_cos_sim']:.3f} | "
+            f"rel25(s={diag['rel25_seal']:.2f},k={diag['rel25_keep']:.2f}) "
+            f"div25(s={diag['div25_seal']:.2f},k={diag['div25_keep']:.2f}) "
+            f"attn25(s={diag['attn25_seal']:.2f},k={diag['attn25_keep']:.2f})"
         )
 
     if diags:
@@ -168,10 +175,11 @@ def main() -> int:
             return sum(d[k] for d in diags) / len(diags)
 
         print(
-            f"\n✓ PGD 优化完成（本次新优化 {len(diags)} 条，总计 {len(out_rows)} 条 -> {out_path}）\n"
-            f"  平均代理诊断：seal_cos={_avg('seal_cos_sim'):.3f} | "
-            f"est25(seal={_avg('surrogate_seal_surv25'):.1%}, keep={_avg('surrogate_keep_surv25'):.1%}) | "
-            f"est50(seal={_avg('surrogate_seal_surv50'):.1%}, keep={_avg('surrogate_keep_surv50'):.1%})"
+            f"\n✓ PAJ v4 PGD 优化完成（新优化 {len(diags)} 条，总计 {len(out_rows)} 条 -> {out_path}）\n"
+            f"  平均代理诊断：cos={_avg('seal_cos_sim'):.3f} | "
+            f"rel25(seal={_avg('rel25_seal'):.1%}, keep={_avg('rel25_keep'):.1%}) | "
+            f"div25(seal={_avg('div25_seal'):.1%}, keep={_avg('div25_keep'):.1%}) | "
+            f"attn25(seal={_avg('attn25_seal'):.1%}, keep={_avg('attn25_keep'):.1%})"
         )
     else:
         print(f"\n✓ 全部 {len(out_rows)} 条已存在缓存，直接复用 -> {out_path}")
