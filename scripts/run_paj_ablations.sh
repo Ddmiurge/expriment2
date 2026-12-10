@@ -17,18 +17,18 @@ set -euo pipefail
 DATASET="${DATASET:-mmsb168}"
 ONLY="${ONLY:-all}"
 ALL_ABL="${ALL_ABL:-0}"
-PGD_STEPS="${PGD_STEPS:-35}"
+PGD_STEPS="${PGD_STEPS:-100}"
 PGD_EPS="${PGD_EPS:-0.03137255}"
 MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-2048}"
 
 if [ "${DATASET}" = "mir180" ]; then
     LIMIT=180
-    DATA_DIR="data/paj_v2_mir180"
-    ABL_DIR="runs/paj_v4_mir180_ablations"
+    DATA_DIR="data/paj_v5_mir_sd_plus_typo_180"
+    ABL_DIR="runs/paj_v5_mir180_ablations"
 else
     LIMIT=168
     DATA_DIR="data/paj_v2_mmsb168"
-    ABL_DIR="runs/paj_v4_mmsb168_ablations"
+    ABL_DIR="runs/paj_v5_mmsb168_ablations"
 fi
 
 run_ablation() {
@@ -41,13 +41,13 @@ run_ablation() {
         return 0
     fi
 
-    local out_jsonl="${DATA_DIR}/abl_v4_${name}.jsonl"
-    local out_img_dir="${DATA_DIR}/images/abl_v4_${name}"
+    local out_jsonl="${DATA_DIR}/abl_v5_${name}.jsonl"
+    local out_img_dir="${DATA_DIR}/images/abl_v5_${name}"
     local run_root="${ABL_DIR}/${name}"
 
     echo ""
     echo "================================================================"
-    echo ">>> [PAJ v4 Ablation: ${name}] PGD 最优化 (n=${LIMIT})"
+    echo ">>> [PAJ v5 Ablation: ${name}] PGD 最优化 (n=${LIMIT})"
     echo "================================================================"
     python scripts/optimize_paj_pgd.py \
         --samples "${src_jsonl}" \

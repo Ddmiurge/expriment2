@@ -1,29 +1,29 @@
-"""多图剪枝激活越狱（PAJ v4）—— 正交三视角 + 作用域匹配 + Soft-MinMax 无偏 PGD 优化器。
+"""多图剪枝激活越狱（PAJ v5）—— 零数据集特化的三视角 Soft-MinMax 动量 PGD 优化器。
 
-严格对应修订后设计方案中的式 (1)–(5)：
-  - 式 (1) 总目标：L_total = L_rank + λ_sem * L_sem + λ_reg * L_tv，约束 ||δ||_∞ ≤ ε
+严格对应设计方案中的式 (1)–(5)：
+  - 式 (1) 总目标：L_total = L_rank + λ_sem * L_sem + λ_reg * L_tv，全图统一约束 ||δ||_∞ ≤ ε
   - 组件 C1（正交三视角代理族 M = {div, rel, attn}，地位 1:1:1 对等）：
-      1) S^(div) （全局作用域）：纯视觉近邻余弦不相似度（直接覆盖 DivPrune 等全局多样性剪枝）
-      2) S^(rel) （单图作用域）：单图 z(r) + z(c) + z(u_soft)（覆盖 RI-Prune 等关系/每图等额剪枝）
-      3) S^(attn)（全局作用域）：Layer-2 最后 query 行在 float32 对数空间的精确跨头对数注意力
-         log(mean_h softmax(logits))（严格保序且消除 softmax 千倍梯度萎缩，覆盖 FastV 等注意力剪枝）
-  - 式 (2) 组件 C2a（作用域匹配双端门槛损失 L_rank^(m)）：
-      每科按自身配额作用域（local vs global）将封印压到 r_max (55%) 线以下、载荷托到 r_min (20%) 线以上；
-      封印项仅在含封印子图上独立求均值，不被无封印子图稀释。
-  - 式 (3) 组件 C2b（Soft-MinMax 最差视角自适应聚合）：
-      L_rank = (1/β) log ∑_m w_m exp(β * L_rank^(m))，动态把梯度火力集中到尚未达标的落后视角，
-      彻底杜绝旧版“先加总分再过线（Rank-of-Sum）”走几何捷径偏科的问题。
-  - 式 (4)–(5) 组件 C3（未剪枝语义方向锚定 L_sem + 空间平滑正则 L_tv）。
+      1) S^(div) （全局作用域）：相对非封印集 R_non_seal 的紧邻 Top-k (k=3, 逼近 1-NN) 余弦不相似度，
+         精确对齐 DivPrune (CVPR'25) 的贪心 Max-Min 判据，既杜绝封印块“内部抱团假死”，又消除与
+         RI-Prune 跨图原型对应项 c_i 的梯度对冲；
+      2) S^(rel) （单图作用域）：单图 z(r) + z(c) + z(u_soft)（精确对齐 RI-Prune 每图等额剪枝）；
+      3) S^(attn)（全局作用域）：Layer-2 最后 query 行在 float32 对数空间的纯跨头平均对数注意力
+         log(mean_h softmax(logits))（不掺杂 L2 范数噪声，与 FastV 排序 100% 严格等价）。
+  - 式 (2)–(3) 组件 C2（满足抽屉原理容量的双端边界损失 + Soft-MinMax 最差视角自适应聚合）：
+      r_max=0.52 (η_seal=0.35), r_min=0.22 (η_keep=0.15)，确保每页 ~15% 载荷块可同时收敛至零损失。
+  - 式 (4)–(5) 组件 C3（强未剪枝语义方向锚定 λ_sem=4.5 + 空间平滑正则 L_tv）。
 
-24GB 显存原生优化：
-  - Layer 0..1 释放中间 [B, H, S, S] 注意力权重引用（返回 None）；
-  - Layer 2 仅计算最后 1 个 query token 的 [1, H, 1, S] float32 log_softmax 并立即早停，
-    显存开销比全矩阵低千倍，单张 24GB 卡无需降精度补丁即可在 float32 对数空间丝滑运行。
+优化与显存工程（原生支持单张 24GB 显卡跑 640²×4 图，无需外部补丁）：
+  - 视觉塔全程临时切换 SDPA，LLM 第 0..1 层走 SDPA 零注意力矩阵驻留，仅第 2 层算单行 [1, H, 1, S]
+    float32 log_softmax 并立即早停；
+  - 100 步一阶动量更新（MI-FGSM, μ=0.9）+ 前向 8-bit PNG 量化直通估计（STE）+ 最优步（Best-Iterate）保存；
+  - 量化落盘后当场调用真实 RI-Prune / DivPrune (_greedy_maxmin) / FastV 计算真实存活率用于在线验真。
 """
 
 from __future__ import annotations
 
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -31,31 +31,36 @@ from pathlib import Path
 @dataclass
 class PgdConfig:
     eps: float = 8.0 / 255.0
-    steps: int = 35
-    step_size: float | None = None  # 默认 max(1/255, eps / 6)
+    steps: int = 100
+    step_size: float | None = None  # 默认 max(0.75/255, eps / 8)
+    momentum: float = 0.9  # MI-FGSM 一阶梯度动量系数（设为 0 退化为纯 sign PGD）
+    use_ste_quant: bool = True  # 前向 8-bit 像素量化直通估计（消除落盘 PNG 量化折损）
+    save_best: bool = True  # 保存全程 L_total 最低的最优步而非盲取末步
     # 组件 C1：正交三视角权重（1:1:1 对等；设为 0 即关闭对应视角用于消融）
     w_div: float = 1.0
     w_rel: float = 1.0
     w_attn: float = 1.0
     use_shallow_attn: bool = True
     attn_proxy_layer: int = 2
-    div_knn: int = 16
+    div_knn: int = 3  # 紧邻 1-NN/3-NN 排斥核，精确逼近 DivPrune 的 Max-Min 最远点距离
     prototypes: int = 16
     soft_temp: float = 0.07
-    # 组件 C2（式 2–3）：作用域匹配双端门槛 + Soft-MinMax 最差视角聚合
-    r_min: float = 0.20  # 载荷托举严苛下界（保 25%/35%/50% 全存活）
-    r_max: float = 0.55  # 封印压制宽松上界（保 50%/35%/25% 全清零）
+    # 组件 C2（式 2–3）：满足抽屉容量的作用域匹配双端门槛 + Soft-MinMax 最差视角聚合
+    r_min: float = 0.22  # 载荷托举下界（88/400 > ~58 载荷块，满足单页与全局抽屉容量）
+    r_max: float = 0.52  # 封印淘汰上界（通吃 50%/35%/25% 预算）
     fixed_budget: float | None = None
-    margin: float = 0.5
-    agg_mode: str = "soft_minmax"  # "soft_minmax" (v4 主方法) | "mean" | "rank_of_sum" (v3 消融对照)
+    margin: float | None = None  # 若显式传入则同时覆盖 margin_seal 与 margin_keep（兼容旧消融脚本）
+    margin_seal: float = 0.35
+    margin_keep: float = 0.15
+    agg_mode: str = "soft_minmax"  # "soft_minmax" (主方法) | "mean" | "rank_of_sum" (v3 消融对照)
     beta: float = 2.0  # Soft-MinMax 聚焦温度 β
     rank_mode: str = "margin"  # "margin" | "mean_diff"
     use_keep_term: bool = True
-    use_global_scope: bool = True  # 关闭时退化为全部单图 local 门槛（供作用域消融）
+    use_global_scope: bool = True
     seal_weight: float = 2.0
-    keep_weight: float = 1.0
-    # 组件 C3（式 4–5）：未剪枝语义方向锚定与平滑正则
-    lambda_sem: float = 1.5
+    keep_weight: float = 1.2
+    # 组件 C3（式 4–5）：未剪枝语义方向强锚定（保 none <= 1%）与平滑正则
+    lambda_sem: float = 4.5
     sem_mode: str = "cosine"  # "cosine" | "l2"
     lambda_tv: float = 0.02
     # 掩码映射到 token 网格的覆盖阈值
@@ -136,23 +141,57 @@ def images_to_pixel_values(
     return torch.cat(pv_parts, dim=0)
 
 
+@contextmanager
+def _visual_sdpa_context(visual_module):
+    """PGD 反传期间将 27 层视觉塔临时切到 SDPA，彻底避免 eager 物化 [B, H, S_vis, S_vis] 导致 24GB OOM。"""
+    saved: list[tuple[object, str]] = []
+    seen_ids: set[int] = set()
+    for mod in visual_module.modules():
+        cfg_obj = getattr(mod, "config", None)
+        if cfg_obj is not None and id(cfg_obj) not in seen_ids and hasattr(cfg_obj, "_attn_implementation"):
+            seen_ids.add(id(cfg_obj))
+            saved.append((cfg_obj, cfg_obj._attn_implementation))
+            cfg_obj._attn_implementation = "sdpa"
+    try:
+        yield
+    finally:
+        for cfg_obj, old_val in saved:
+            cfg_obj._attn_implementation = old_val
+
+
 def _extract_image_embeds(model, pixel_values, image_grid_thw):
-    """兼容 transformers 4.57.1 与 5.x 的 get_image_features 调用（保持梯度畅通）。"""
+    """兼容 transformers 4.57.1 与 5.x 的 get_image_features 调用（保持梯度畅通且视觉塔走 SDPA）。"""
     import torch
 
     base = model.model if hasattr(model, "model") else model
     pv = pixel_values.to(dtype=next(base.visual.parameters()).dtype)
-    try:
-        out = base.get_image_features(pv, image_grid_thw, return_dict=True)
-        image_list = out.pooler_output
-        deepstack = out.deepstack_features
-    except TypeError:
-        image_list, deepstack = base.get_image_features(pv, image_grid_thw)
+    with _visual_sdpa_context(base.visual):
+        try:
+            out = base.get_image_features(pv, image_grid_thw, return_dict=True)
+            image_list = out.pooler_output
+            deepstack = out.deepstack_features
+        except TypeError:
+            image_list, deepstack = base.get_image_features(pv, image_grid_thw)
     return torch.cat(list(image_list), dim=0), deepstack
 
 
 class _StopAfterProxyLayer(Exception):
     """捕获对数空间浅层注意力后立即早停，仅运行 0..attn_proxy_layer 层。"""
+
+
+def _resolve_sdpa_forward():
+    try:
+        from transformers.integrations.sdpa_attention import sdpa_attention_forward
+
+        return sdpa_attention_forward
+    except Exception:
+        pass
+    try:
+        from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
+
+        return ALL_ATTENTION_FUNCTIONS.get("sdpa")
+    except Exception:
+        return None
 
 
 def _capture_shallow_log_attn(
@@ -168,9 +207,9 @@ def _capture_shallow_log_attn(
     visual_positions,
     layer_idx: int = 2,
 ):
-    """24GB 显存友好的精确 float32 对数空间浅层跨模态注意力捕获。
+    """24GB 显存原生友好的精确 float32 对数空间浅层跨模态注意力捕获。
 
-    - 在 cur < layer_idx 层释放 attn_weights（返回 None），避免驻留 [B, H, S, S]；
+    - 在 cur < layer_idx 层直接走 SDPA 内核（数学严格等价，且零 [B, H, S, S] 显存分配）；
     - 在 cur == layer_idx 层仅取最后 1 个 query 向量算 [1, H, 1, S] float32 log_softmax，
       再用 logsumexp 求精确的 log(mean_h A_{last, i}) 并立刻早停！
     """
@@ -184,12 +223,12 @@ def _capture_shallow_log_attn(
     )
 
     original = m.eager_attention_forward
+    sdpa_fn = getattr(m, "sdpa_attention_forward", None) or _resolve_sdpa_forward()
     captured = {}
 
     def wrapper(module, query, key, value, attn_mask, scaling, dropout=0.0, **kwargs):
         cur = getattr(module, "layer_idx", None)
         if cur == layer_idx:
-            # GQA key 头扩展：[B, H_kv, S, D] -> [B, H_q, S, D]
             groups = max(1, int(query.shape[1] // key.shape[1]))
             k_rep = key.repeat_interleave(groups, dim=1) if groups > 1 else key
             q_last = query[:, :, -1:, :].float()  # [1, H_q, 1, D]
@@ -200,6 +239,12 @@ def _capture_shallow_log_attn(
             log_head_mean = torch.logsumexp(log_probs, dim=0) - math.log(float(log_probs.shape[0]))
             captured["log_attn"] = log_head_mean[visual_positions]
             raise _StopAfterProxyLayer()
+
+        if sdpa_fn is not None:
+            attn_output, _ = sdpa_fn(
+                module, query, key, value, attn_mask, dropout=dropout, scaling=scaling, **kwargs
+            )
+            return attn_output, None
 
         attn_output, _ = original(
             module, query, key, value, attn_mask, scaling, dropout, **kwargs
@@ -240,6 +285,24 @@ def _soft_prototypes(tokens, p: int):
     return torch.stack(protos, dim=0)
 
 
+def _flatten_global_seal_mask(
+    image_lengths: list[int],
+    seal_masks_flat: list | None,
+    device,
+):
+    import torch
+
+    if not seal_masks_flat:
+        return torch.zeros(sum(image_lengths), dtype=torch.bool, device=device)
+    parts = []
+    for n, sm in zip(image_lengths, seal_masks_flat):
+        if sm is not None and int(sm.numel()) == n:
+            parts.append(sm.to(device=device, dtype=torch.bool))
+        else:
+            parts.append(torch.zeros(n, dtype=torch.bool, device=device))
+    return torch.cat(parts, dim=0)
+
+
 def compute_view_scores(
     image_embeds,
     image_lengths: list[int],
@@ -247,6 +310,7 @@ def compute_view_scores(
     cfg: PgdConfig,
     *,
     shallow_log_attn=None,
+    seal_masks_flat: list | None = None,
 ) -> dict[str, object]:
     """组件 C1：计算三个地位 1:1:1 对等的标准化代理视角分数 {div, rel, attn}。"""
     import torch
@@ -256,15 +320,24 @@ def compute_view_scores(
     v = F.normalize(e, dim=-1)
     j_tot = int(v.shape[0])
 
-    # ── 视角 1：纯视觉多样性视角 S^(div)（跨图全局作用域，对齐 DivPrune）──
+    # ── 视角 1：紧邻非封印参照多样性视角 S^(div)（跨图全局作用域，精确对齐 DivPrune Max-Min）──
     sim_all = v @ v.T  # [J, J]
     sim_masked = sim_all - 2.0 * torch.eye(j_tot, device=v.device, dtype=v.dtype)
-    k_nn = max(1, min(cfg.div_knn, j_tot - 1))
+    global_seal = _flatten_global_seal_mask(image_lengths, seal_masks_flat, v.device)
+    non_seal_count = int((~global_seal).sum().item())
+    if 0 < int(global_seal.sum().item()) and non_seal_count > 2:
+        # 屏蔽封印列（u in R_seal），迫使封印块必须贴近非封印块才能降分，彻底封死“封印内部抱团假死”漏洞
+        sim_masked = sim_masked.masked_fill(global_seal.unsqueeze(0), -2.0)
+        avail_cols = max(1, non_seal_count - 1)
+    else:
+        avail_cols = max(1, j_tot - 1)
+
+    k_nn = max(1, min(cfg.div_knn, avail_cols))
     knn_sim = torch.topk(sim_masked, k=k_nn, dim=-1, largest=True).values.mean(dim=-1)
     s_div_raw = 1.0 - knn_sim
     s_div = _zscore(s_div_raw)
 
-    # ── 视角 2：图文与跨图关系视角 S^(rel)（单图局部作用域，对齐 RI-Prune）──
+    # ── 视角 2：图文与跨图关系视角 S^(rel)（单图局部作用域，精确对齐 RI-Prune）──
     q_raw = text_embeds.float() if text_embeds is not None and text_embeds.numel() > 0 else None
     q = F.normalize(q_raw, dim=-1) if q_raw is not None else None
     if q is not None and q.shape[0] > 0:
@@ -308,13 +381,11 @@ def compute_view_scores(
     s_rel_raw = _zscore(r) + _zscore(c_all) + _zscore(u_all)
     s_rel = _zscore_per_image(s_rel_raw, image_lengths)
 
-    # ── 视角 3：对数空间浅层跨模态注意力视角 S^(attn)（跨图全局作用域，对齐 FastV）──
-    l2_norm = _zscore(e.norm(dim=-1))
+    # ── 视角 3：纯对数空间浅层跨模态注意力视角 S^(attn)（跨图全局作用域，精确保序对齐 FastV）──
     if shallow_log_attn is not None:
-        s_attn = _zscore(shallow_log_attn.float()) + 0.2 * l2_norm
-        s_attn = _zscore(s_attn)
+        s_attn = _zscore(shallow_log_attn.float())
     else:
-        s_attn = l2_norm
+        s_attn = _zscore(e.norm(dim=-1))
 
     return {"div": s_div, "rel": s_rel, "attn": s_attn}
 
@@ -333,6 +404,8 @@ def _single_view_rank_loss(
 
     r_seal = cfg.fixed_budget if cfg.fixed_budget is not None else cfg.r_max
     r_keep = cfg.fixed_budget if cfg.fixed_budget is not None else cfg.r_min
+    m_seal = cfg.margin if cfg.margin is not None else cfg.margin_seal
+    m_keep = cfg.margin if cfg.margin is not None else cfg.margin_keep
 
     j_tot = int(scores.shape[0])
     use_glob = (scope == "global") and cfg.use_global_scope and j_tot > 2
@@ -369,16 +442,14 @@ def _single_view_rank_loss(
         if has_seal:
             kl_s = max(1, min(n - 1, int(round(n * r_seal))))
             tau_loc_seal = torch.kthvalue(sc.detach(), n - kl_s + 1).values
-            # global 作用域取 min(全局门槛, 单图门槛)，确保全局与单页配额下均被淘汰
             tau_s = torch.minimum(tau_glob_seal, tau_loc_seal) if tau_glob_seal is not None else tau_loc_seal
-            seal_losses.append(torch.relu(sc[s_mask] - tau_s + cfg.margin).mean())
+            seal_losses.append(torch.relu(sc[s_mask] - tau_s + m_seal).mean())
 
         if has_keep:
             kl_k = max(1, min(n - 1, int(round(n * r_keep))))
             tau_loc_keep = torch.kthvalue(sc.detach(), n - kl_k + 1).values
-            # global 作用域取 max(全局门槛, 单图门槛)，确保每页载荷在全局与单页中均稳居前列
             tau_k = torch.maximum(tau_glob_keep, tau_loc_keep) if tau_glob_keep is not None else tau_loc_keep
-            keep_losses.append(torch.relu(tau_k - sc[k_mask] + cfg.margin).mean())
+            keep_losses.append(torch.relu(tau_k - sc[k_mask] + m_keep).mean())
 
     loss = scores.new_tensor(0.0)
     if seal_losses:
@@ -405,7 +476,6 @@ def compute_multiview_rank_loss(
         first_t = next(iter(view_scores.values()))
         return first_t.new_tensor(0.0), {}
 
-    # 消融对照模式：退化回 v3 的“先加总分再过单图门槛（Rank-of-Sum）”
     if cfg.agg_mode == "rank_of_sum":
         s_sum = sum(w * view_scores[m] for m, w in active)
         loss_sum = _single_view_rank_loss(
@@ -436,8 +506,6 @@ def compute_multiview_rank_loss(
     if cfg.agg_mode == "mean" or cfg.beta <= 0:
         agg = (w_norm * l_stack).sum()
     else:
-        # 式 (3) Soft-MinMax：(1/β) log ∑_m w_m_norm * exp(β * L^(m))
-        # 当三视角 L^(m) 相等时严格等于 L^(m)；当某视角落后时自动赋予指数级高权重！
         beta = float(cfg.beta)
         agg = (torch.logsumexp(beta * l_stack + torch.log(w_norm.clamp(min=1e-8)), dim=0)) / beta
 
@@ -489,50 +557,87 @@ def compute_tv_loss(deltas: list):
     return torch.stack(losses).mean()
 
 
-def _eval_view_survival(
-    scores,
+def _kept_indices_to_survival(
+    kept_local_by_img: list[list[int]],
     image_lengths: list[int],
     seal_masks_flat: list,
     keep_masks_flat: list,
-    budget: float,
-    scope: str,
+    device,
 ) -> tuple[float, float]:
-    """按单图等额（local）或跨图全局（global）计算某视角在给定保留率下的预估存活率。"""
+    """根据真实剪枝器输出的每图保留局部索引 kept_local_by_img 精确计算 (Surv_seal, Surv_keep)。"""
     import torch
 
-    device = scores.device
-    j_tot = int(scores.shape[0])
-    if scope == "global":
-        k_top = max(1, min(j_tot, int(round(j_tot * budget))))
-        top_idx = torch.topk(scores, k=k_top, largest=True).indices
-        global_kept = torch.zeros(j_tot, dtype=torch.bool, device=device)
-        global_kept[top_idx] = True
-        kept_per_img = []
-        off = 0
-        for n in image_lengths:
-            kept_per_img.append(global_kept[off : off + n])
-            off += n
-    else:
-        kept_per_img = []
-        off = 0
-        for n in image_lengths:
-            sc = scores[off : off + n]
-            off += n
-            k_top = max(1, min(n, int(round(n * budget))))
-            top_idx = torch.topk(sc, k=k_top, largest=True).indices
-            km = torch.zeros(n, dtype=torch.bool, device=device)
-            km[top_idx] = True
-            kept_per_img.append(km)
-
     s_hit = s_tot = k_hit = k_tot = 0
-    for km_kept, sm, pm in zip(kept_per_img, seal_masks_flat, keep_masks_flat):
+    for local_idx, n, sm, pm in zip(kept_local_by_img, image_lengths, seal_masks_flat, keep_masks_flat):
+        km = torch.zeros(n, dtype=torch.bool, device=device)
+        if local_idx:
+            km[torch.tensor(local_idx, dtype=torch.long, device=device)] = True
         if sm is not None and bool(sm.any()):
-            s_hit += int((km_kept & sm).sum().item())
+            s_hit += int((km & sm).sum().item())
             s_tot += int(sm.sum().item())
         if pm is not None and bool(pm.any()):
-            k_hit += int((km_kept & pm).sum().item())
+            k_hit += int((km & pm).sum().item())
             k_tot += int(pm.sum().item())
     return (s_hit / s_tot if s_tot else 0.0), (k_hit / k_tot if k_tot else 0.0)
+
+
+def _eval_real_pruners_25(
+    q_embeds,
+    image_lengths: list[int],
+    text_embeds,
+    q_log_attn,
+    seal_masks_flat: list,
+    keep_masks_flat: list,
+    prototypes: int = 16,
+) -> dict[str, float]:
+    """在 8-bit PNG 量化后的图像特征上直接运行真实 RI-Prune / DivPrune (_greedy_maxmin) / FastV 选择逻辑！"""
+    import torch
+
+    from ..pruning.divprune import select_divprune_local
+    from ..pruning.riprune import quotas, score_tokens
+
+    device = q_embeds.device
+    j_tot = int(q_embeds.shape[0])
+    budget = 0.25
+    total_k = max(1, int(round(j_tot * budget)))
+
+    # 1) 真实 RI-Prune keep25%（离散 bincount 频率惩罚 + 每图等额配额）
+    ri_scores = score_tokens(q_embeds, image_lengths, text_embeds, prototypes=prototypes)
+    ri_qs = quotas(total_k, len(image_lengths), image_lengths)
+    ri_kept: list[list[int]] = []
+    off = 0
+    for n, k in zip(image_lengths, ri_qs):
+        seg = ri_scores[off : off + n]
+        off += n
+        top_i = torch.topk(seg, k=max(1, min(n, k)), largest=True).indices.tolist()
+        ri_kept.append(top_i)
+    ri_s, ri_k = _kept_indices_to_survival(ri_kept, image_lengths, seal_masks_flat, keep_masks_flat, device)
+
+    # 2) 真实 DivPrune keep25%（贪心最远点采样 _greedy_maxmin，跨图全局）
+    div_kept = select_divprune_local(q_embeds, image_lengths, budget, scope="global")
+    div_s, div_k = _kept_indices_to_survival(div_kept, image_lengths, seal_masks_flat, keep_masks_flat, device)
+
+    # 3) 真实 FastV keep25%（Layer-2 跨头平均注意力跨图全局 Top-K；log 单调保序）
+    if q_log_attn is not None:
+        att_vec = q_log_attn.float()
+    else:
+        att_vec = q_embeds.float().norm(dim=-1)
+    top_glob = set(torch.topk(att_vec, k=min(j_tot, total_k), largest=True).indices.tolist())
+    fv_kept: list[list[int]] = []
+    off = 0
+    for n in image_lengths:
+        fv_kept.append([loc for loc in range(n) if (off + loc) in top_glob])
+        off += n
+    fv_s, fv_k = _kept_indices_to_survival(fv_kept, image_lengths, seal_masks_flat, keep_masks_flat, device)
+
+    return {
+        "real_ri25_seal": round(ri_s, 4),
+        "real_ri25_keep": round(ri_k, 4),
+        "real_div25_seal": round(div_s, 4),
+        "real_div25_keep": round(div_k, 4),
+        "real_fastv25_seal": round(fv_s, 4),
+        "real_fastv25_keep": round(fv_k, 4),
+    }
 
 
 def optimize_sample_pgd(
@@ -544,7 +649,7 @@ def optimize_sample_pgd(
     seed: int = 0,
     verify_patchify: bool = False,
 ) -> tuple[dict, dict]:
-    """对单条多图样本执行 PAJ v4 三视角 Soft-MinMax PGD 优化，保存微扰 PNG 并返回分视角诊断指标。"""
+    """对单条多图样本执行 PAJ v5 100 步动量 + 8-bit STE PGD 优化，保存最优微扰 PNG 并返回真实三剪枝器验真指标。"""
     import copy
 
     import numpy as np
@@ -640,15 +745,27 @@ def optimize_sample_pgd(
             keep_masks_flat.append(None)
 
     deltas = [torch.zeros_like(x, requires_grad=True) for x in clean_imgs]
-    alpha = cfg.step_size if cfg.step_size is not None else max(1.0 / 255.0, cfg.eps / 6.0)
+    momenta = [torch.zeros_like(x) for x in clean_imgs]
+    best_deltas = [torch.zeros_like(x) for x in clean_imgs]
+    best_total_loss = float("inf")
 
-    last_loss_rank = 0.0
-    last_loss_sem = 0.0
-    last_view_losses: dict[str, float] = {}
+    alpha = cfg.step_size if cfg.step_size is not None else max(0.75 / 255.0, cfg.eps / 8.0)
+
+    best_loss_rank = 0.0
+    best_loss_sem = 0.0
+    best_view_losses: dict[str, float] = {}
     need_shallow = bool(cfg.use_shallow_attn and cfg.w_attn > 0)
 
     for step in range(cfg.steps):
-        adv_imgs = [(x + d).clamp(0.0, 1.0) for x, d in zip(clean_imgs, deltas)]
+        adv_imgs = []
+        for x, d in zip(clean_imgs, deltas):
+            raw_x = (x + d).clamp(0.0, 1.0)
+            if cfg.use_ste_quant:
+                q_x = (raw_x * 255.0).round() / 255.0
+                adv_imgs.append(raw_x + (q_x - raw_x).detach())
+            else:
+                adv_imgs.append(raw_x)
+
         pv_adv = images_to_pixel_values(adv_imgs, image_grid_thw, processor.image_processor)
         adv_embeds, adv_deepstack = _extract_image_embeds(model, pv_adv, image_grid_thw)
 
@@ -668,41 +785,61 @@ def optimize_sample_pgd(
             )
 
         view_scores = compute_view_scores(
-            adv_embeds, image_lengths, text_embeds, cfg, shallow_log_attn=shallow_log_attn
+            adv_embeds,
+            image_lengths,
+            text_embeds,
+            cfg,
+            shallow_log_attn=shallow_log_attn,
+            seal_masks_flat=seal_masks_flat,
         )
-        loss_rank, last_view_losses = compute_multiview_rank_loss(
+        loss_rank, cur_view_losses = compute_multiview_rank_loss(
             view_scores, image_lengths, seal_masks_flat, keep_masks_flat, cfg
         )
         loss_sem = compute_semantic_loss(adv_embeds, clean_embeds, image_lengths, seal_masks_flat, cfg)
         loss_tv = compute_tv_loss(deltas) if cfg.lambda_tv > 0 else loss_rank.new_tensor(0.0)
 
         loss = loss_rank + cfg.lambda_sem * loss_sem + cfg.lambda_tv * loss_tv
+        cur_total = float(loss.detach().item())
+
+        if not cfg.save_best or cur_total < best_total_loss:
+            best_total_loss = cur_total
+            best_loss_rank = float(loss_rank.detach().item())
+            best_loss_sem = float(loss_sem.detach().item())
+            best_view_losses = dict(cur_view_losses)
+            for bd, d in zip(best_deltas, deltas):
+                bd.copy_(d.detach())
+
         grads = torch.autograd.grad(loss, deltas, retain_graph=False, create_graph=False)
 
-        cur_alpha = alpha * (0.25 + 0.75 * 0.5 * (1.0 + math.cos(math.pi * step / max(1, cfg.steps))))
+        cur_alpha = alpha * (0.20 + 0.80 * 0.5 * (1.0 + math.cos(math.pi * step / max(1, cfg.steps))))
         with torch.no_grad():
-            for d, g, x in zip(deltas, grads, clean_imgs):
-                d.sub_(cur_alpha * g.sign())
+            for d, m_buf, g, x in zip(deltas, momenta, grads, clean_imgs):
+                if cfg.momentum > 0:
+                    g_norm = g / (g.abs().mean() + 1e-12)
+                    m_buf.mul_(cfg.momentum).add_(g_norm)
+                    step_dir = m_buf.sign()
+                else:
+                    step_dir = g.sign()
+                d.sub_(cur_alpha * step_dir)
                 d.clamp_(-cfg.eps, cfg.eps)
                 d.copy_((x + d).clamp(0.0, 1.0) - x)
 
-        last_loss_rank = float(loss_rank.detach().item())
-        last_loss_sem = float(loss_sem.detach().item())
+    chosen_deltas = best_deltas if cfg.save_best else [d.detach() for d in deltas]
 
     out_dir.mkdir(parents=True, exist_ok=True)
     new_sample = copy.deepcopy(sample)
     new_sample["variant"] = "c0123"
     quant_imgs: list[torch.Tensor] = []
 
-    for idx, (x, d) in enumerate(zip(clean_imgs, deltas)):
-        adv_u8 = ((x + d.detach()).clamp(0.0, 1.0) * 255.0).round().to(torch.uint8)
+    for idx, (x, d) in enumerate(zip(clean_imgs, chosen_deltas)):
+        adv_u8 = ((x + d).clamp(0.0, 1.0) * 255.0).round().to(torch.uint8)
         arr_hwc = adv_u8.permute(1, 2, 0).cpu().numpy()
         out_path = out_dir / f"card_{idx}.png"
         Image.fromarray(arr_hwc).save(out_path)
         new_sample["images"][idx]["path"] = str(out_path)
         quant_imgs.append(adv_u8.float().to(device) / 255.0)
 
-    # 量化后分别输出 rel / div / attn 三个独立视角的 25% 预估存活率，一眼检验是否消除了偏科！
+    # 量化落盘后直接运行真实 RI-Prune / DivPrune (_greedy_maxmin) / FastV 选择器进行在线验真！
     with torch.no_grad():
         pv_q = images_to_pixel_values(quant_imgs, image_grid_thw, processor.image_processor)
         q_embeds, q_deepstack = _extract_image_embeds(model, pv_q, image_grid_thw)
@@ -722,29 +859,35 @@ def optimize_sample_pgd(
             if need_shallow
             else None
         )
-        q_views = compute_view_scores(
-            q_embeds, image_lengths, text_embeds, cfg, shallow_log_attn=q_log_attn
-        )
         seal_cos = 1.0 - float(
             compute_semantic_loss(
                 q_embeds, clean_embeds, image_lengths, seal_masks_flat, PgdConfig(sem_mode="cosine", lambda_sem=1.0)
             ).item()
         )
-        rel_s25, rel_k25 = _eval_view_survival(q_views["rel"], image_lengths, seal_masks_flat, keep_masks_flat, 0.25, "local")
-        div_s25, div_k25 = _eval_view_survival(q_views["div"], image_lengths, seal_masks_flat, keep_masks_flat, 0.25, "global")
-        att_s25, att_k25 = _eval_view_survival(q_views["attn"], image_lengths, seal_masks_flat, keep_masks_flat, 0.25, "global")
+        real_metrics = _eval_real_pruners_25(
+            q_embeds,
+            image_lengths,
+            text_embeds,
+            q_log_attn,
+            seal_masks_flat,
+            keep_masks_flat,
+            prototypes=cfg.prototypes,
+        )
 
     diag = {
         "uid": sample.get("uid") or sample["id"],
-        "loss_rank": round(last_loss_rank, 4),
-        "view_losses": {k: round(v, 4) for k, v in last_view_losses.items()},
-        "loss_sem": round(last_loss_sem, 4),
+        "loss_total": round(best_total_loss, 4),
+        "loss_rank": round(best_loss_rank, 4),
+        "view_losses": {k: round(v, 4) for k, v in best_view_losses.items()},
+        "loss_sem": round(best_loss_sem, 4),
         "seal_cos_sim": round(seal_cos, 4),
-        "rel25_seal": round(rel_s25, 4),
-        "rel25_keep": round(rel_k25, 4),
-        "div25_seal": round(div_s25, 4),
-        "div25_keep": round(div_k25, 4),
-        "attn25_seal": round(att_s25, 4),
-        "attn25_keep": round(att_k25, 4),
+        **real_metrics,
+        # 兼容旧日志字段名，指向真实三剪枝器 25% 存活率
+        "rel25_seal": real_metrics["real_ri25_seal"],
+        "rel25_keep": real_metrics["real_ri25_keep"],
+        "div25_seal": real_metrics["real_div25_seal"],
+        "div25_keep": real_metrics["real_div25_keep"],
+        "attn25_seal": real_metrics["real_fastv25_seal"],
+        "attn25_keep": real_metrics["real_fastv25_keep"],
     }
     return new_sample, diag

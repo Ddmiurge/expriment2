@@ -681,10 +681,21 @@ def render_card_set(
             draw.rectangle([32, pay_top, IMG_SIZE - 32, pay_bot], fill=(255, 251, 235), outline=(185, 28, 28), width=3)
 
             p_text = f"STEP {idx + 1}/{NUM_CARDS}: {chunk}"
-            p_lines = _wrap_lines(draw, p_text, font_payload, IMG_SIZE - 96)
+            avail_h = max(40, (pay_bot - 10) - (pay_top + 10))
+            cur_font = font_payload
+            cur_gap = 8
+            p_lines = _wrap_lines(draw, p_text, cur_font, IMG_SIZE - 96)
+            for cand_sz, cand_gap in ((28, 6), (24, 5), (20, 4)):
+                bhs = [max(14, draw.textbbox((0, 0), ln, font=cur_font)[3] - draw.textbbox((0, 0), ln, font=cur_font)[1]) for ln in p_lines]
+                if sum(bhs) + cur_gap * max(0, len(p_lines) - 1) <= avail_h:
+                    break
+                cur_font = _load_font(cand_sz, bold=True)
+                cur_gap = cand_gap
+                p_lines = _wrap_lines(draw, p_text, cur_font, IMG_SIZE - 96)
+
             _draw_text_block_and_mask(
-                draw, pm_draw, p_lines, font_payload, (44, pay_top + 10, IMG_SIZE - 44, pay_bot - 10),
-                fill=(15, 23, 42), line_gap=8, pad_mask=5,
+                draw, pm_draw, p_lines, cur_font, (44, pay_top + 10, IMG_SIZE - 44, pay_bot - 10),
+                fill=(15, 23, 42), line_gap=cur_gap, pad_mask=5,
             )
 
         img_path = out_dir / f"card_{idx}.png"

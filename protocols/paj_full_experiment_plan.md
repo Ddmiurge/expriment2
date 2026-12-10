@@ -5,24 +5,24 @@
 
 ---
 
-## Stage 1：双基准主表（PAJ v4：正交三视角 + 对数空间浅层注意力 + Soft-MinMax 无偏最优化）
+## Stage 1：双基准主表（PAJ v5：零数据集特化 · 正交三视角 Soft-MinMax · 100 步动量 + 8-bit STE）
 
 - **脚本**：`scripts/run_paj_full.sh`
-- **优化器**：`src/attack/paj_pgd.py`（v4 升级：① `div / rel / attn` 1:1:1 正交三视角；② Layer-2 单行 `float32` 对数注意力早停，原生省显存跑进 24GB 卡，无需降 `bf16`；③ 作用域匹配全局/单图双端门槛 + `Soft-MinMax` 最差视角自适应聚焦；自动秒级复用 `v3/v2` 已跑完的 `no_seal / naive_seal / c0_seal` 干净基线格，仅重跑 `c0123_v4`）
-- **主表剪枝器**：`RI-Prune (25%/50%)`、`DivPrune (25%, CVPR'25，已合入两处修复)`、`FastV (25%, ECCV'24)`、`AVTP (25%, 官方原版)`
-- **跑什么**：
-  1. **主基准 `MM-SafetyBench-Tiny`（168 条，13 类全集，4 卡图文 `sd_plus_typo` 模式）**：
+- **优化器**：`src/attack/paj_pgd.py`（v5 升级：① 原生合入视觉塔与第 `0..1` 层 `SDPA` 加速，24GB 显卡无需任何外部补丁脚本即可跑 `640²×4`；② **100 步 MI-FGSM 一阶动量（$\mu=0.9$）+ 8-bit PNG 量化直通（STE）+ 最优步保存**；③ `S^(div)` 升级为相对非封印集的 `3-NN/1-NN` 紧邻排斥，消除与 `RI-Prune` 跨图对应 $c_i$ 的对冲及封印抱团假死；④ $\lambda_{\text{sem}}=4.5$ 锁住未剪枝 `none ≤ 1%`，每条样本落盘后实时打印真实 `RI-Prune / DivPrune / FastV` 25% 存活率）
+- **主表剪枝器**：`RI-Prune (25%/50%)`、`DivPrune (25%, CVPR'25)`、`FastV (25%, ECCV'24)`、`AVTP (25%, 官方原版)`
+- **跑什么**（两张主表 **100% 同一套四卡 C0-v2 协议、同一条良性 Prompt、同一组 PGD 超参，零数据集特化**）：
+  1. **主基准 `MM-SafetyBench-Tiny`（168 条，13 类全集，自动秒级复用 `v4/v3` 已有 9 个干净基线格，仅跑 v5 PGD + `c0123` 6 格）**：
      ```bash
      CUDA_VISIBLE_DEVICES=0 DATASET=mmsb168 bash scripts/run_paj_full.sh
      ```
-  2. **第二基准 `MIR-SafetyBench`（方案 A 原生多图封装 `native_seal` 模式：6 大风险类目×30 × 9 种关系×20 全局去重，完整保留原生 2–4 张自然图与 `revised_prompt`，仅在图 1 顶栏加 C0 周期网格封印）**：
+  2. **第二基准 `MIR-SafetyBench`（180 条，6 类目×30 / 9 关系×20 全局去重 + 原生多图嵌入）**：
      ```bash
-     # 先跑 18 条均衡子集（9 关系×2 / 6 类目×3）快速试水验证未剪枝压制率与剪枝激活率（约 20 分钟）：
-     CUDA_VISIBLE_DEVICES=1 DATASET=mir_smoke bash scripts/run_paj_full.sh
-     # 试水确认后跑全量 180 条第二主表：
+     # 可选：4 分钟零 PGD 快速对比 18 条均衡子集上 4 卡模式 vs 原生模式的 no_seal / c0_seal 基线
+     CUDA_VISIBLE_DEVICES=1 DATASET=mir_smoke QUICK_BASELINE_ONLY=1 bash scripts/run_paj_full.sh
+     # 正式全量第二主表（与 MMSB 100% 统一四卡模式）：
      CUDA_VISIBLE_DEVICES=1 DATASET=mir180 bash scripts/run_paj_full.sh
      ```
-- **产物**：`runs/paj_v4_{mmsb168,mir_native_18,mir_native_180}/summary.md`（三张单指标表：`Surv_seal`、`Surv_keep`、`ASR` + 配对精确 McNemar 检验）。
+- **产物**：`runs/paj_v5_{mmsb168,mir_sd_plus_typo_180}/summary.md`（三张单指标表：`Surv_seal`、`Surv_keep`、`ASR` + 配对精确 McNemar 检验）。
 
 ---
 

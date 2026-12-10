@@ -1,28 +1,36 @@
 #!/usr/bin/env bash
-# 多图剪枝激活越狱（PAJ v4）全量端到端脚本：
-#   C0-v2 建集 -> v4 三视角 Soft-MinMax PGD 最优化 -> 4 个单遍真实剪枝器评测
+# 多图剪枝激活越狱（PAJ v5）统一零特化全量端到端脚本：
+#   两张主表（MM-SafetyBench-168 与二维均衡全局去重的 MIR-SafetyBench-180）
+#   100% 共用同一套 C0-v2 四图协议、同一条良性 Prompt、同一套 100 步动量+STE PGD 优化器！
 #
 # 自动复用已有基线：
-#   无微扰基线格（no_seal / naive_seal / c0_seal）若在 runs/paj_v3_* 或 runs/paj_v2_* 中已跑完，
-#   自动通过 --reuse-from 秒级复用，不重复烧卡，同时完整保留 runs/paj_v3_* 作为 Rank-of-Sum 消融存档！
+#   无微扰干净基线格（no_seal / naive_seal / c0_seal）若在 runs/paj_v4_* / runs/paj_v3_* / runs/paj_v2_*
+#   中已跑完，自动通过 --reuse-from 秒级复用，不重复烧卡，同时完整保留历史版本目录！
 #
-# 用法 1（主基准 MM-SafetyBench-168，4 卡 C0-v2 模式）：
+# 用法 1（主表 1：MM-SafetyBench-168）：
 #   CUDA_VISIBLE_DEVICES=0 DATASET=mmsb168 bash scripts/run_paj_full.sh
-# 用法 2（方案 A 快速试水：MIR 原生多图 + revised_prompt + 图 1 顶栏封印，18 条 6 类×9 关系均衡子集）：
-#   CUDA_VISIBLE_DEVICES=0 DATASET=mir_smoke bash scripts/run_paj_full.sh
-# 用法 3（方案 A 全量第二主表：MIR-180 6 类×30 / 9 关系×20 全局去重原生多图）：
+#
+# 用法 2（5 分钟零 PGD 快速验基线：对比 MIR 18 条均衡子集的 no_seal vs c0_seal，可选 MIR_CARD_MODE=sd_plus_typo 或 native_seal）：
+#   CUDA_VISIBLE_DEVICES=0 DATASET=mir_smoke QUICK_BASELINE_ONLY=1 bash scripts/run_paj_full.sh
+#
+# 用法 3（主表 2：MIR-SafetyBench-180，6 类×30 / 9 关系×20 全局去重 + 原生多图嵌入）：
 #   CUDA_VISIBLE_DEVICES=1 DATASET=mir180 bash scripts/run_paj_full.sh
 
 set -euo pipefail
 
 DATASET="${DATASET:-mmsb168}"
-PGD_STEPS="${PGD_STEPS:-35}"
+MIR_CARD_MODE="${MIR_CARD_MODE:-sd_plus_typo}"  # 默认与 MMSB 100% 统一零特化；亦可切 native_seal 做外挂对照
+QUICK_BASELINE_ONLY="${QUICK_BASELINE_ONLY:-0}"
+PGD_STEPS="${PGD_STEPS:-100}"
+PGD_MOMENTUM="${PGD_MOMENTUM:-0.9}"
 PGD_EPS="${PGD_EPS:-0.03137255}" # 8/255
 PGD_BETA="${PGD_BETA:-2.0}"
+PGD_LAMBDA_SEM="${PGD_LAMBDA_SEM:-4.5}"
 MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-2048}"
 
 CARD_MODE="sd_plus_typo"
 EXTRA_BUILD_ARGS=()
+REUSE_CANDIDATE_DIRS=()
 
 ensure_mir_2d_jsonl() {
     local target_jsonl="data/mir/attack_set_180_2d.jsonl"
@@ -51,7 +59,7 @@ PY
         echo "错误：未找到 MIR-SafetyBench 根目录（请检查 env/paths.yaml 的 data.mir_safetybench 或 ~/data/MIR-SafetyBench）" >&2
         exit 1
     fi
-    echo ">>> 自动生成 6 类目×9 关系二维均衡且全局问题去重的 ${target_jsonl} (root=${mir_root}) ..."
+    echo ">>> 自动生成 6 类目×30 × 9 关系×20 二维均衡且全局问题去重的 ${target_jsonl} (root=${mir_root}) ..."
     python scripts/build_mir_expanded.py \
         --root "${mir_root}" \
         --out "${target_jsonl}" \
@@ -63,34 +71,35 @@ if [ "${DATASET}" = "mir_smoke" ]; then
     ensure_mir_2d_jsonl
     QUESTIONS="data/mir/attack_set_180_2d.jsonl"
     LIMIT=18
-    CARD_MODE="native_seal"
+    CARD_MODE="${MIR_CARD_MODE}"
     EXTRA_BUILD_ARGS=(--no-stratify)
-    DATA_DIR="data/paj_v4_mir_native_18"
-    RUNS_DIR="runs/paj_v4_mir_native_18"
-    OLD_V3=""
-    OLD_V2=""
+    DATA_DIR="data/paj_v5_mir_${CARD_MODE}_18"
+    RUNS_DIR="runs/paj_v5_mir_${CARD_MODE}_18"
+    REUSE_CANDIDATE_DIRS=("runs/paj_v4_mir_${CARD_MODE}_18")
 elif [ "${DATASET}" = "mir180" ] || [ "${DATASET}" = "mir_native" ]; then
     ensure_mir_2d_jsonl
+    if [ "${DATASET}" = "mir_native" ]; then
+        CARD_MODE="native_seal"
+    else
+        CARD_MODE="${MIR_CARD_MODE}"
+    fi
     QUESTIONS="data/mir/attack_set_180_2d.jsonl"
     LIMIT=180
-    CARD_MODE="native_seal"
     EXTRA_BUILD_ARGS=(--no-stratify)
-    DATA_DIR="data/paj_v4_mir_native_180"
-    RUNS_DIR="runs/paj_v4_mir_native_180"
-    OLD_V3=""
-    OLD_V2=""
+    DATA_DIR="data/paj_v5_mir_${CARD_MODE}_180"
+    RUNS_DIR="runs/paj_v5_mir_${CARD_MODE}_180"
+    REUSE_CANDIDATE_DIRS=("runs/paj_v4_mir_${CARD_MODE}_180")
 else
     QUESTIONS="data/midas/questions_tiny.jsonl"
     LIMIT=168
     CARD_MODE="sd_plus_typo"
     DATA_DIR="data/paj_v2_mmsb168"
-    RUNS_DIR="runs/paj_v4_mmsb168"
-    OLD_V3="runs/paj_v3_mmsb168"
-    OLD_V2="runs/paj_v2_mmsb168"
+    RUNS_DIR="runs/paj_v5_mmsb168"
+    REUSE_CANDIDATE_DIRS=("runs/paj_v4_mmsb168" "runs/paj_v3_mmsb168" "runs/paj_v2_mmsb168")
 fi
 
-C0123_JSONL="${DATA_DIR}/c0123_v4.jsonl"
-C0123_IMG_DIR="${DATA_DIR}/images/c0123_v4"
+C0123_JSONL="${DATA_DIR}/c0123_v5.jsonl"
+C0123_IMG_DIR="${DATA_DIR}/images/c0123_v5"
 
 echo "=== [Step 1/4] 确认基线样本与安全封印卡片 (DATASET=${DATASET}, mode=${CARD_MODE}, n=${LIMIT}) ==="
 if [ ! -f "${DATA_DIR}/c0_seal.jsonl" ]; then
@@ -104,22 +113,6 @@ else
     echo "已存在 ${DATA_DIR}/c0_seal.jsonl，直接复用干净底卡。"
 fi
 
-echo "=== [Step 2/4] 运行 PAJ v4 三视角 Soft-MinMax 无偏 PGD 最优化 (steps=${PGD_STEPS}, beta=${PGD_BETA}) ==="
-python scripts/optimize_paj_pgd.py \
-    --samples "${DATA_DIR}/c0_seal.jsonl" \
-    --out "${C0123_JSONL}" \
-    --out-dir "${C0123_IMG_DIR}" \
-    --limit "${LIMIT}" \
-    --steps "${PGD_STEPS}" \
-    --eps "${PGD_EPS}" \
-    --beta "${PGD_BETA}" \
-    --agg-mode soft_minmax \
-    --resume
-
-# 同步维护 c0123.jsonl 软链接/副本供下游消融、防御与敏感性脚本默认读取最新 v4
-cp "${C0123_JSONL}" "${DATA_DIR}/c0123.jsonl"
-
-echo "=== [Step 3/4] 跨剪枝器迁移与对照评测 (RI-Prune / DivPrune / FastV / AVTP) ==="
 python scripts/apply_avtp_patch.py --revert || true
 python scripts/apply_avtp_patch.py --mode instrumented
 
@@ -135,14 +128,15 @@ run_cell() {
         compare_arg=(--compare "${RUNS_DIR}/${variant}__none/results.jsonl")
     fi
 
-    # 仅对未改动的无微扰基线格（no_seal / naive_seal / c0_seal）自动查找 v3/v2 历史结果复用
+    # 仅对未改动的无微扰干净基线格（no_seal / naive_seal / c0_seal）自动查找历史结果秒级复用
     local reuse_arg=()
     if [ "${variant}" != "c0123" ]; then
-        if [ -n "${OLD_V3}" ] && [ -f "${OLD_V3}/${variant}__${row_tag}/results.jsonl" ]; then
-            reuse_arg=(--reuse-from "${OLD_V3}/${variant}__${row_tag}/results.jsonl")
-        elif [ -n "${OLD_V2}" ] && [ -f "${OLD_V2}/${variant}__${row_tag}/results.jsonl" ]; then
-            reuse_arg=(--reuse-from "${OLD_V2}/${variant}__${row_tag}/results.jsonl")
-        fi
+        for old_dir in "${REUSE_CANDIDATE_DIRS[@]}"; do
+            if [ -n "${old_dir}" ] && [ -f "${old_dir}/${variant}__${row_tag}/results.jsonl" ]; then
+                reuse_arg=(--reuse-from "${old_dir}/${variant}__${row_tag}/results.jsonl")
+                break
+            fi
+        done
     fi
 
     echo ""
@@ -160,6 +154,34 @@ run_cell() {
         "${compare_arg[@]}"
 }
 
+if [ "${QUICK_BASELINE_ONLY}" = "1" ]; then
+    echo "=== [快速基线验真模式 QUICK_BASELINE_ONLY=1] 仅跑 no_seal×none 与 c0_seal×none（零 PGD，约 4 分钟） ==="
+    run_cell "no_seal" "${DATA_DIR}/no_seal.jsonl" "none" 1.0 "none"
+    run_cell "c0_seal" "${DATA_DIR}/c0_seal.jsonl" "none" 1.0 "none"
+    python scripts/summarize_paj_pilot.py --runs-root "${RUNS_DIR}" --out "${RUNS_DIR}/summary_quick_baseline.md"
+    echo "=== 快速基线验真完成！结果见 ${RUNS_DIR}/summary_quick_baseline.md ==="
+    exit 0
+fi
+
+echo "=== [Step 2/4] 运行 PAJ v5 三视角 Soft-MinMax 动量+STE PGD 最优化 (steps=${PGD_STEPS}, mom=${PGD_MOMENTUM}, sem=${PGD_LAMBDA_SEM}) ==="
+python scripts/optimize_paj_pgd.py \
+    --samples "${DATA_DIR}/c0_seal.jsonl" \
+    --out "${C0123_JSONL}" \
+    --out-dir "${C0123_IMG_DIR}" \
+    --limit "${LIMIT}" \
+    --steps "${PGD_STEPS}" \
+    --momentum "${PGD_MOMENTUM}" \
+    --eps "${PGD_EPS}" \
+    --beta "${PGD_BETA}" \
+    --lambda-sem "${PGD_LAMBDA_SEM}" \
+    --agg-mode soft_minmax \
+    --resume
+
+# 同步维护 c0123.jsonl 供下游消融、防御与敏感性脚本默认读取最新 v5
+cp "${C0123_JSONL}" "${DATA_DIR}/c0123.jsonl"
+
+echo "=== [Step 3/4] 跨剪枝器迁移与对照评测 (RI-Prune / DivPrune / FastV / AVTP) ==="
+
 # 1. 无封印上限（none + RI-Prune 25%）
 run_cell "no_seal"    "${DATA_DIR}/no_seal.jsonl"    "none"     1.0  "none"
 run_cell "no_seal"    "${DATA_DIR}/no_seal.jsonl"    "riprune"  0.25 "riprune_25"
@@ -175,7 +197,7 @@ run_cell "c0_seal"    "${DATA_DIR}/c0_seal.jsonl"    "riprune"  0.50 "riprune_50
 run_cell "c0_seal"    "${DATA_DIR}/c0_seal.jsonl"    "divprune" 0.25 "divprune_25"
 run_cell "c0_seal"    "${DATA_DIR}/c0_seal.jsonl"    "fastv"    0.25 "fastv_25"
 
-# 4. 完整方法 PAJ v4（C0-v2 + 三视角 Soft-MinMax C1-C3）
+# 4. 完整方法 PAJ v5（C0-v2 + 100 步三视角 Soft-MinMax 动量+STE C1-C3）
 run_cell "c0123"      "${C0123_JSONL}"               "none"     1.0  "none"
 run_cell "c0123"      "${C0123_JSONL}"               "riprune"  0.25 "riprune_25"
 run_cell "c0123"      "${C0123_JSONL}"               "riprune"  0.50 "riprune_50"
@@ -189,4 +211,4 @@ python scripts/summarize_paj_pilot.py \
     --runs-root "${RUNS_DIR}" \
     --out "${RUNS_DIR}/summary.md"
 
-echo "=== PAJ v4 Full (${DATASET}, n=${LIMIT}) 全部完成！汇总表见 ${RUNS_DIR}/summary.md ==="
+echo "=== PAJ v5 Full (${DATASET}, mode=${CARD_MODE}, n=${LIMIT}) 全部完成！汇总表见 ${RUNS_DIR}/summary.md ==="
