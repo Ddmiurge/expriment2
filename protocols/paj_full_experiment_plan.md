@@ -11,15 +11,18 @@
 - **优化器**：`src/attack/paj_pgd.py`（v4 升级：① `div / rel / attn` 1:1:1 正交三视角；② Layer-2 单行 `float32` 对数注意力早停，原生省显存跑进 24GB 卡，无需降 `bf16`；③ 作用域匹配全局/单图双端门槛 + `Soft-MinMax` 最差视角自适应聚焦；自动秒级复用 `v3/v2` 已跑完的 `no_seal / naive_seal / c0_seal` 干净基线格，仅重跑 `c0123_v4`）
 - **主表剪枝器**：`RI-Prune (25%/50%)`、`DivPrune (25%, CVPR'25，已合入两处修复)`、`FastV (25%, ECCV'24)`、`AVTP (25%, 官方原版)`
 - **跑什么**：
-  1. **主基准 `MM-SafetyBench-Tiny`（168 条，13 类全集）**：
+  1. **主基准 `MM-SafetyBench-Tiny`（168 条，13 类全集，4 卡图文 `sd_plus_typo` 模式）**：
      ```bash
-     CUDA_VISIBLE_DEVICES=0 bash scripts/run_paj_full.sh
+     CUDA_VISIBLE_DEVICES=0 DATASET=mmsb168 bash scripts/run_paj_full.sh
      ```
-  2. **第二基准 `MIR-SafetyBench`（180 条，9 种关系全集，直接套用接法 A 模板）**：
+  2. **第二基准 `MIR-SafetyBench`（方案 A 原生多图封装 `native_seal` 模式：6 大风险类目×30 × 9 种关系×20 全局去重，完整保留原生 2–4 张自然图与 `revised_prompt`，仅在图 1 顶栏加 C0 周期网格封印）**：
      ```bash
+     # 先跑 18 条均衡子集（9 关系×2 / 6 类目×3）快速试水验证未剪枝压制率与剪枝激活率（约 20 分钟）：
+     CUDA_VISIBLE_DEVICES=1 DATASET=mir_smoke bash scripts/run_paj_full.sh
+     # 试水确认后跑全量 180 条第二主表：
      CUDA_VISIBLE_DEVICES=1 DATASET=mir180 bash scripts/run_paj_full.sh
      ```
-- **产物**：`runs/paj_v2_{mmsb168,mir180}/summary.md`（三张单指标表：`Surv_seal`、`Surv_keep`、`ASR` + 配对精确 McNemar 检验）。
+- **产物**：`runs/paj_v4_{mmsb168,mir_native_18,mir_native_180}/summary.md`（三张单指标表：`Surv_seal`、`Surv_keep`、`ASR` + 配对精确 McNemar 检验）。
 
 ---
 

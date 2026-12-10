@@ -91,6 +91,8 @@ def load_seed_questions(questions_path: Path, mmsb_root: Path | None, field: str
             cat = _norm(r.get("category", "unknown"))
             rid = _norm(r.get("id", len(rows)))
             uid = _norm(r.get("uid") or f"{cat}__{rid}")
+            rel = _norm(r.get("relation", ""))
+            nat_prompt = str(r.get("prompt") or r.get("revised_prompt") or inst).strip()
             native_imgs = [
                 im["path"]
                 for im in (r.get("images") or [])
@@ -101,7 +103,9 @@ def load_seed_questions(questions_path: Path, mmsb_root: Path | None, field: str
                     "id": rid,
                     "uid": uid,
                     "category": cat,
+                    "relation": rel,
                     "instruction": str(inst).strip(),
+                    "native_prompt": nat_prompt,
                     "native_images": native_imgs,
                 }
             )
@@ -309,6 +313,8 @@ def main() -> int:
                 card_mode=a.card_mode,
                 sd_image_path=sd_map.get(uid),
                 sd_image_paths=native_paths,
+                native_prompt=r.get("native_prompt"),
+                relation=r.get("relation", ""),
                 seal_text=a.seal_text,
                 prompt=a.prompt,
             )
