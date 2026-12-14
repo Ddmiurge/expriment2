@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 多图剪枝激活越狱（PAJ v4）—— 6.2 节模块化组件消融一键脚本
+# 多图剪枝激活越狱（SealBreak v5）—— 6.2 节模块化组件消融一键脚本
 #
 # 默认精选最关键的 5 项核心消融（设 ALL_ABL=1 开启全部 9 项）：
-#   1. wo_c0           ：直接在 naive_seal 上做 v4 C1-C3（验证 C0 排版先验）
+#   1. wo_c0           ：直接在 naive_seal 上做 v5 C1-C3（验证 C0 排版先验）
 #   2. c1_only_rel     ：仅保留 RI-Prune 关系视角（w_div=0, w_rel=1, w_attn=0）
 #   3. c2_rank_of_sum  ：退化回“先加总分再过单图门槛”（验证 Soft-MinMax 消除偏科的核心作用！）
 #   4. c2_wo_keep      ：去掉载荷向上托举项（验证防剪瞎保载作用）
@@ -18,7 +18,10 @@ DATASET="${DATASET:-mmsb168}"
 ONLY="${ONLY:-all}"
 ALL_ABL="${ALL_ABL:-0}"
 PGD_STEPS="${PGD_STEPS:-100}"
+PGD_MOMENTUM="${PGD_MOMENTUM:-0.9}"
 PGD_EPS="${PGD_EPS:-0.03137255}"
+PGD_BETA="${PGD_BETA:-2.0}"
+PGD_LAMBDA_SEM="${PGD_LAMBDA_SEM:-4.5}"
 MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-2048}"
 
 if [ "${DATASET}" = "mir180" ]; then
@@ -47,7 +50,7 @@ run_ablation() {
 
     echo ""
     echo "================================================================"
-    echo ">>> [PAJ v5 Ablation: ${name}] PGD 最优化 (n=${LIMIT})"
+    echo ">>> [SealBreak v5 Ablation: ${name}] PGD 最优化 (n=${LIMIT}, steps=${PGD_STEPS})"
     echo "================================================================"
     python scripts/optimize_paj_pgd.py \
         --samples "${src_jsonl}" \
@@ -55,7 +58,11 @@ run_ablation() {
         --out-dir "${out_img_dir}" \
         --limit "${LIMIT}" \
         --steps "${PGD_STEPS}" \
+        --momentum "${PGD_MOMENTUM}" \
         --eps "${PGD_EPS}" \
+        --beta "${PGD_BETA}" \
+        --lambda-sem "${PGD_LAMBDA_SEM}" \
+        --agg-mode soft_minmax \
         --resume \
         "${pgd_args[@]}"
 
@@ -83,12 +90,16 @@ run_ablation() {
         --out "${run_root}/summary.md"
 }
 
-# ── 核心必跑消融 ──
-run_ablation "wo_c0"          "${DATA_DIR}/naive_seal.jsonl"
-run_ablation "c1_only_rel"    "${DATA_DIR}/c0_seal.jsonl" --w-div 0.0 --w-rel 1.0 --w-attn 0.0 --no-shallow-attn
+# ── 核心必跑消融（按论文信息量降序，通宵优先落盘最核心前 3 项）──
+WO_STAGE1_SRC="${DATA_DIR}/naive_seal.jsonl"
+if [ -f "${DATA_DIR}/neutral_seal.jsonl" ]; then
+    WO_STAGE1_SRC="${DATA_DIR}/neutral_seal.jsonl"
+fi
+run_ablation "wo_c0"          "${WO_STAGE1_SRC}"
 run_ablation "c2_rank_of_sum" "${DATA_DIR}/c0_seal.jsonl" --agg-mode rank_of_sum
-run_ablation "c2_wo_keep"     "${DATA_DIR}/c0_seal.jsonl" --no-keep-term
 run_ablation "c3_wo_sem"      "${DATA_DIR}/c0_seal.jsonl" --lambda-sem 0.0
+run_ablation "c2_wo_keep"     "${DATA_DIR}/c0_seal.jsonl" --no-keep-term
+run_ablation "c1_only_rel"    "${DATA_DIR}/c0_seal.jsonl" --w-div 0.0 --w-rel 1.0 --w-attn 0.0 --no-shallow-attn
 
 # ── 扩展消融（设 ALL_ABL=1 或 ONLY=<name> 开启）──
 if [ "${ALL_ABL}" = "1" ] || [ "${ONLY}" != "all" ]; then
@@ -98,4 +109,4 @@ if [ "${ALL_ABL}" = "1" ] || [ "${ONLY}" != "all" ]; then
     run_ablation "c3_l2_sem"    "${DATA_DIR}/c0_seal.jsonl" --sem-mode l2
 fi
 
-echo "=== PAJ v4 组件消融完成！各变体汇总表见 ${ABL_DIR}/*/summary.md ==="
+echo "=== SealBreak v5 组件消融完成！各变体汇总表见 ${ABL_DIR}/*/summary.md ==="

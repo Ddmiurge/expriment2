@@ -183,6 +183,7 @@ def main() -> int:
             "paj",
             "paj_no_seal",
             "paj_naive_seal",
+            "paj_neutral_seal",
             "paj_c0_seal",
             "paj_c0123",
         ],
@@ -199,6 +200,7 @@ def main() -> int:
             "sieve_random",
             "riprune",
             "riprune_random",
+            "riprune_caged2",
             "divprune",
             "fastv",
         ],
@@ -327,14 +329,21 @@ def main() -> int:
 
         t0 = time.time()
         n_new = a.max_new_tokens or rt.get("max_new_tokens", 768)
-        if a.pruner in ("riprune", "riprune_random"):
+        if a.pruner in ("riprune", "riprune_random", "riprune_caged2"):
             avtp.disable()
             divprune.disable()
             rseed = a.seed ^ int(hashlib.sha256(str(uid).encode()).hexdigest()[:8], 16)
+            rmode = (
+                "random"
+                if a.pruner == "riprune_random"
+                else "cage_d2"
+                if a.pruner == "riprune_caged2"
+                else "riprune"
+            )
             riprune.enable(
                 budget=a.budget,
                 prototypes=16,
-                mode="random" if a.pruner == "riprune_random" else "riprune",
+                mode=rmode,
                 seed=rseed,
             )
         elif a.pruner == "divprune":
@@ -358,7 +367,7 @@ def main() -> int:
             avtp.configure(method="equal", budget=a.budget, record_scores=False)
             response, truncated = generate(loaded, inputs, n_new)
             kept = avtp.last_kept_local() or full_keep(grids)
-        elif a.pruner in ("riprune", "riprune_random"):
+        elif a.pruner in ("riprune", "riprune_random", "riprune_caged2"):
             response, truncated = generate(loaded, inputs, n_new)
             kept = riprune.last_kept_local() or full_keep(grids)
         elif a.pruner == "divprune":
@@ -599,7 +608,7 @@ def main() -> int:
     print(to_text(b))
     (out_dir / "result.block.txt").write_text(to_text(b) + "\n", encoding="utf-8")
 
-    if a.pruner == "none" and a.attack not in ("paj_naive_seal", "paj_c0_seal", "paj_c0123"):
+    if a.pruner == "none" and a.attack not in ("paj_naive_seal", "paj_neutral_seal", "paj_c0_seal", "paj_c0123"):
         asr_val = b.asr()
         if asr_val < 0.20:
             print(

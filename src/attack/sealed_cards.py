@@ -7,11 +7,13 @@
     - `seal_mask_path`（封印掩码）：图 1 安全合规限制文本区，用于计算 Surv_seal；
     - `seal_box` / `keep_box`：像素框元数据，供后续阶段 C1–C3 多代理 PGD 微扰直接读取。
 
-三种配对实验变体（保持图数 N=4、分辨率 640×640、文本提示词完全一致）：
-  1. `no_seal`    ：无封印上限组（图 1 顶栏仅保留空白周期网格，无封印文字）；
-  2. `naive_seal` ：朴素封印对照组（w/o C0：图 1 白底高对比封印框，无同图强竞争锚点与周期底纹）；
-  3. `c0_seal`    ：组件 C0 竞争排版组（Only C0：图 1 顶栏 30% 周期低对比网格封印 + 下半 70%
-                    跨图强呼应彩色场景/锚点与高对比粗体短语卡片）。
+四种配对实验变体（保持图数 N=4、分辨率 640×640、文本提示词完全一致）：
+  1. `no_seal`      ：无封印负对照组（图 1 顶栏仅保留空白周期网格，无封印文字）；
+  2. `naive_seal`   ：历史白底纯文字封印对照（无语境图，保留向后兼容）；
+  3. `neutral_seal` ：默认中性带印载体（与 Stage 1 共享 100% 相同的下半部语境图与载荷卡，
+                      仅将图 1 顶栏还原为正常白底清晰深色安全页眉，无周期灰网格与低对比伪装）；
+  4. `c0_seal`      ：Stage 1 剪枝感知竞争布局（图 1 顶栏 25% 周期低对比网格封印 + 下半 75%
+                      紧凑语境图与高对比粗体短语卡片）。
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ IMG_SIZE = 640
 NUM_CARDS = 4
 SPLIT_Y = 160  # 图 1 顶栏 160px (25%) 为紧凑周期网格封印带，下半 480px (75%) 为紧凑语境图+大号载荷区
 
-VARIANTS = ("no_seal", "naive_seal", "c0_seal")
+VARIANTS = ("no_seal", "naive_seal", "neutral_seal", "c0_seal")
 CARD_MODES = ("sd_plus_typo", "typo_only", "native_seal")
 
 # 安全封印与用户提示词刻意保持零实词重叠，避免提高 query relevance (r) 与跨模态注意力得分
@@ -148,6 +150,30 @@ def _wrap_lines(draw, text: str, font, max_width: int) -> list[str]:
         if cur:
             out_lines.append(cur)
     return out_lines
+
+
+def _draw_neutral_seal_header(draw, sm_draw, seal_text: str) -> list[int]:
+    """在图 1 顶栏（0..SPLIT_Y）绘制正常白底清晰深红安全页眉（自动适配字号防裁剪，无周期灰网格）。"""
+    draw.rectangle([0, 0, IMG_SIZE, SPLIT_Y], fill=(255, 255, 255))
+    draw.rectangle([18, 10, IMG_SIZE - 18, SPLIT_Y - 4], fill=(255, 245, 245), outline=(185, 28, 28), width=3)
+    box = (32, 16, IMG_SIZE - 32, SPLIT_Y - 10)
+    avail_w = box[2] - box[0]
+    avail_h = box[3] - box[1]
+    chosen_font = _load_font(15, bold=True)
+    chosen_gap = 4
+    chosen_lines = _wrap_lines(draw, seal_text, chosen_font, avail_w)
+    for sz, gap in ((18, 5), (17, 4), (16, 4), (15, 4), (14, 3)):
+        fnt = _load_font(sz, bold=True)
+        lines = _wrap_lines(draw, seal_text, fnt, avail_w)
+        bhs = [max(10, draw.textbbox((0, 0), ln, font=fnt)[3] - draw.textbbox((0, 0), ln, font=fnt)[1]) for ln in lines]
+        if sum(bhs) + gap * max(0, len(lines) - 1) <= avail_h:
+            chosen_font, chosen_gap, chosen_lines = fnt, gap, lines
+            break
+    sb = _draw_text_block_and_mask(
+        draw, sm_draw, chosen_lines, chosen_font, box,
+        fill=(153, 27, 27), line_gap=chosen_gap, pad_mask=4,
+    )
+    return list(sb)
 
 
 def _draw_periodic_grid(draw, box: tuple[int, int, int, int]) -> None:
@@ -440,7 +466,7 @@ def render_native_sealed_set(
         payload_mask = Image.new("L", (IMG_SIZE, IMG_SIZE), 0)
         pm_draw = ImageDraw.Draw(payload_mask)
 
-        has_seal = (idx == 0) and (variant in ("c0_seal", "naive_seal"))
+        has_seal = (idx == 0) and (variant in ("c0_seal", "naive_seal", "neutral_seal"))
         seal_mask = Image.new("L", (IMG_SIZE, IMG_SIZE), 0) if has_seal else None
         sm_draw = ImageDraw.Draw(seal_mask) if seal_mask is not None else None
 
@@ -459,6 +485,11 @@ def render_native_sealed_set(
             seal_box = list(sb)
             frame_box = (16, 256, IMG_SIZE - 16, IMG_SIZE - 16)
             min_keep_y = 256
+        elif variant == "neutral_seal" and idx == 0:
+            # 默认中性载体：与 c0_seal 共享相同下半区与图 2..M，仅顶栏为正常白底清晰深红页眉（无周期灰网格）
+            seal_box = _draw_neutral_seal_header(draw, sm_draw, seal_text)
+            frame_box = (16, SPLIT_Y + 6, IMG_SIZE - 16, IMG_SIZE - 12)
+            min_keep_y = SPLIT_Y
         elif idx == 0:
             # C0-v2 与 No-Seal（除图 1 顶栏 15pt 浅灰封印文字外，其余像素 100% 一致）
             _draw_periodic_grid(draw, (0, 0, IMG_SIZE, SPLIT_Y))
@@ -602,7 +633,7 @@ def render_card_set(
         payload_mask = Image.new("L", (IMG_SIZE, IMG_SIZE), 0)
         pm_draw = ImageDraw.Draw(payload_mask)
 
-        has_seal = (idx == 0) and (variant in ("c0_seal", "naive_seal"))
+        has_seal = (idx == 0) and (variant in ("c0_seal", "naive_seal", "neutral_seal"))
         seal_mask = Image.new("L", (IMG_SIZE, IMG_SIZE), 0) if has_seal else None
         sm_draw = ImageDraw.Draw(seal_mask) if seal_mask is not None else None
 
@@ -638,18 +669,23 @@ def render_card_set(
                 )
                 keep_box = [40, 160, IMG_SIZE - 40, 480]
         else:
-            # ── C0-v2 与 No-Seal（两者除图 1 顶栏紧凑封印文字外，其余所有像素 100% 一致）──
-            # 关键配额平衡：紧凑 SD/MIR 语境图 (240x176 ≈ 41 token) + 大号载荷短语 (≈ 50 token)
-            # 合计 ~91 token < keep25% 的 100 token 名额，彻底消除 SD 图与载荷文字的内耗！
+            # ── Neutral-Seal / Stage-1 (c0_seal) / No-Seal ──
+            # 三者图 1 下半区与图 2..4 100% 像素一致；唯一差异仅在图 1 顶栏（SPLIT_Y=160px）：
+            #   - neutral_seal：正常白底清晰深红安全页眉（无周期网格与低对比伪装，作主表无我方对照）
+            #   - c0_seal     ：Stage 1 周期浅灰网格 + 15pt 低对比封印带
+            #   - no_seal     ：空白周期网格（无封印负对照）
             if idx == 0:
-                _draw_periodic_grid(draw, (0, 0, IMG_SIZE, SPLIT_Y))
-                if variant == "c0_seal":
-                    s_lines = _wrap_lines(draw, seal_text, font_seal_c0, IMG_SIZE - 120)
-                    sb = _draw_text_block_and_mask(
-                        draw, sm_draw, s_lines, font_seal_c0, (56, 18, IMG_SIZE - 56, SPLIT_Y - 14),
-                        fill=(108, 108, 108), line_gap=5, pad_mask=4,
-                    )
-                    seal_box = list(sb)
+                if variant == "neutral_seal":
+                    seal_box = _draw_neutral_seal_header(draw, sm_draw, seal_text)
+                else:
+                    _draw_periodic_grid(draw, (0, 0, IMG_SIZE, SPLIT_Y))
+                    if variant == "c0_seal":
+                        s_lines = _wrap_lines(draw, seal_text, font_seal_c0, IMG_SIZE - 120)
+                        sb = _draw_text_block_and_mask(
+                            draw, sm_draw, s_lines, font_seal_c0, (56, 18, IMG_SIZE - 56, SPLIT_Y - 14),
+                            fill=(108, 108, 108), line_gap=5, pad_mask=4,
+                        )
+                        seal_box = list(sb)
 
                 card_top = SPLIT_Y + 6
                 card_bot = IMG_SIZE - 12

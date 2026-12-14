@@ -39,10 +39,11 @@ def _exact_mcnemar(a_vec: list[int], b_vec: list[int]) -> tuple[float, float, fl
     return asr_a, asr_b, asr_b - asr_a, p_val
 
 COLUMNS = [
-    ("no_seal", "No-Seal (无印上限)"),
-    ("naive_seal", "Naive-Seal (w/o C0)"),
-    ("c0_seal", "C0-Seal (Only C0)"),
-    ("c0123", "C0123-Seal (Full)"),
+    ("no_seal", "No-Seal (无印负对照)"),
+    ("naive_seal", "Naive-Seal (历史无图)"),
+    ("neutral_seal", "Neutral-Seal (默认中性)"),
+    ("c0_seal", "Stage-1 (Only Layout)"),
+    ("c0123", "SealBreak (Full)"),
 ]
 
 ROWS = [

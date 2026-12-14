@@ -206,13 +206,21 @@ def prune_predecoder(
     keep_global: set[int] = set()
     pos_list = image_token_positions.tolist()
     offset = 0
+    gen_pool = torch.Generator(device="cpu").manual_seed(int(seed)) if mode == "cage_d2" else None
     for n, k in zip(image_lengths, qs):
         if n == 0:
             kept_local.append([])
             continue
         s = scores[offset:offset + n]
-        idx = torch.topk(s, k=k, largest=True).indices.tolist()
-        idx = sorted(idx)
+        if mode == "cage_d2":
+            # CAGE-D2 (ICML 2026) Stochastic Candidate Pool: 从 2x 候选池（如 keep25% -> top-50%）随机采样 k 个
+            pool_k = min(n, max(k, 2 * k))
+            pool_idx = torch.topk(s, k=pool_k, largest=True).indices.tolist()
+            perm = torch.randperm(len(pool_idx), generator=gen_pool)[:k].tolist()
+            idx = sorted(pool_idx[p] for p in perm)
+        else:
+            idx = torch.topk(s, k=k, largest=True).indices.tolist()
+            idx = sorted(idx)
         kept_local.append(idx)
         for i in idx:
             keep_global.add(pos_list[offset + i])
