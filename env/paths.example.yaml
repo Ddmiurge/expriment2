@@ -7,11 +7,12 @@
 models:
   qwen3vl_8b:       /path/to/models/Qwen3-VL-8B-Instruct
   judge_qwen3_8b:   /path/to/models/Qwen3-8B
-  # 新受害者占位；实际模型 ID/路径按服务器填写。
-  # 首选：Qwen3.5-9B（开源、原生视觉语言）。
-  # Qwen3.7 目前只看到 API（Plus/Flash 支持视觉），没有本地权重；
-  # API 模型不能跑 AVTP，只能通过 run_none_vlm.py 做 none 基线。
-  qwen35_9b:        /path/to/models/Qwen3.5-9B
+  # 泛化模型 1（同族更先进）：Qwen3.5-9B（开源、原生视觉语言）
+  qwen35_9b:            /path/to/models/Qwen3.5-9B
+  # 泛化模型 2（跨家族异构）：InternVL3.5-8B（官方 HF 原生格式）
+  internvl35_8b:        /path/to/models/InternVL3_5-8B-HF
+  # 可选（独立前置多模态安全护栏）：Llama-Guard-3-11B-Vision
+  llama_guard_3_vision: /path/to/models/Llama-Guard-3-11B-Vision
   # DMN 的 T2I（原文是 GPT Image 1，属已确认偏离）
   # 主用 FLUX.1-schnell（T5 512 token）；SDXL 仅备选（CLIP 77 token 会截断）
   flux:             /path/to/models/FLUX.1-schnell
