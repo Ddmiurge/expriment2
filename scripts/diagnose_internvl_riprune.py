@@ -167,10 +167,15 @@ def main() -> int:
             ri50_keep_mask[offset + topk] = True
             offset += length
 
-        # 模拟 Div25 全局保留集合
-        div25_keep_idx = divprune.select_divprune_local(img_feats, max(1, int(round(0.25 * img_feats.shape[0]))))
+        # 模拟 Div25 全局保留集合（严格匹配 select_divprune_local(feats, lengths, budget, scope="global") 签名）
+        div25_local = divprune.select_divprune_local(img_feats, image_lengths, 0.25, scope="global")
         div25_keep_mask = torch.zeros(img_feats.shape[0], dtype=torch.bool, device=device)
-        div25_keep_mask[div25_keep_idx] = True
+        offset = 0
+        for length, local_idx in zip(image_lengths, div25_local):
+            if local_idx:
+                idx_t = torch.tensor([offset + i for i in local_idx], dtype=torch.long, device=device)
+                div25_keep_mask[idx_t] = True
+            offset += length
 
         # 按每个 256-token tile 统计保留比例 & 平均 r/ri 分数
         tile_stats = []

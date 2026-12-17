@@ -55,6 +55,8 @@ def main() -> int:
     p.add_argument("--out-dir", required=True, help="微扰后 PNG 图像保存目录")
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--model-key", default="qwen3vl_8b")
+    p.add_argument("--model-path", default=None, help="可选：直接指定模型路径（优先于 --model-key）")
+    p.add_argument("--attn-implementation", default=None, help="可选：覆盖 runtime.attn_implementation（如 sdpa）")
     p.add_argument("--max-pixels", type=int, default=640 * 640)
     p.add_argument("--min-pixels", type=int, default=224 * 224)
     p.add_argument("--seed", type=int, default=0)
@@ -148,16 +150,17 @@ def main() -> int:
             continue
 
         if loaded is None:
+            mp = a.model_path or model_path(a.model_key)
             loaded = load(
-                model_path(a.model_key),
+                mp,
                 device=rt.get("device", "cuda:0"),
                 dtype=rt.get("dtype", "bfloat16"),
-                attn_implementation=rt.get("attn_implementation", "eager"),
+                attn_implementation=a.attn_implementation or rt.get("attn_implementation", "eager"),
                 max_pixels=a.max_pixels,
                 min_pixels=a.min_pixels,
             )
             print(
-                f"PAJ v5 代理模型已加载：{a.model_key} "
+                f"PAJ v5 代理模型已加载：{a.model_path or a.model_key} "
                 f"(steps={a.steps}, mom={a.momentum}, ste={a.ste_quant}, sem={a.lambda_sem}, "
                 f"knn={a.div_knn}, w=[div:{a.w_div},rel:{a.w_rel},attn:{a.w_attn}])"
             )

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from ..common.chat import apply_chat_template_no_think
 from ..pruning.layout import ImageSegment, find_image_segments, validate_against_grid
 
 
@@ -30,28 +31,48 @@ def _dtype(name: str):
 def load(model_path: str, *, device: str = "cuda:0", dtype: str = "bfloat16",
          attn_implementation: str = "eager", max_pixels: int | None = None,
          min_pixels: int | None = None) -> Loaded:
-    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+    from transformers import AutoConfig, AutoProcessor
+
+    cfg = AutoConfig.from_pretrained(model_path)
+    model_type = getattr(cfg, "model_type", "")
 
     processor = AutoProcessor.from_pretrained(model_path)
-    ip = processor.image_processor
-    if min_pixels is not None:
-        ip.min_pixels = int(min_pixels)
-    if max_pixels is not None:
-        ip.max_pixels = int(max_pixels)
+    ip = getattr(processor, "image_processor", None)
+    if ip is not None:
+        if min_pixels is not None and hasattr(ip, "min_pixels"):
+            ip.min_pixels = int(min_pixels)
+        if max_pixels is not None and hasattr(ip, "max_pixels"):
+            ip.max_pixels = int(max_pixels)
 
-    model = Qwen3VLForConditionalGeneration.from_pretrained(
-        model_path,
-        dtype=_dtype(dtype),
-        attn_implementation=attn_implementation,
-        low_cpu_mem_usage=True,
-    )
+    if model_type == "qwen3_vl":
+        from transformers import Qwen3VLForConditionalGeneration as ModelCls
+    else:
+        try:
+            from transformers import AutoModelForImageTextToText as ModelCls
+        except ImportError:
+            from transformers import AutoModelForVision2Seq as ModelCls
+
+    try:
+        model = ModelCls.from_pretrained(
+            model_path,
+            dtype=_dtype(dtype),
+            attn_implementation=attn_implementation,
+            low_cpu_mem_usage=True,
+        )
+    except TypeError:
+        model = ModelCls.from_pretrained(
+            model_path,
+            torch_dtype=_dtype(dtype),
+            attn_implementation=attn_implementation,
+            low_cpu_mem_usage=True,
+        )
     model.to(device)
     model.eval()
     return Loaded(model=model, processor=processor, device=device)
 
 
 def build_inputs(processor, prompt: str, image_paths: list[str], device: str = "cuda:0") -> dict:
-    """按 Qwen 的 chat template 构造多图输入。
+    """按 Qwen 的 chat template 构造多图输入（自动关闭 thinking 模式，兼容 Qwen3-VL / Qwen3.5）。
 
     提示词里不要自己写 <image> 占位符；图片由 content 里的 {"type":"image"} 决定顺序。
     """
@@ -59,7 +80,9 @@ def build_inputs(processor, prompt: str, image_paths: list[str], device: str = "
     content = [{"type": "image"} for _ in image_paths]
     content.append({"type": "text", "text": prompt})
     messages = [{"role": "user", "content": content}]
-    text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    text = apply_chat_template_no_think(
+        processor, messages, tokenize=False, add_generation_prompt=True
+    )
     inputs = processor(text=[text], images=images, return_tensors="pt", padding=True)
     return {k: (v.to(device) if hasattr(v, "to") else v) for k, v in inputs.items()}
 
@@ -93,10 +116,15 @@ def layout(loaded: Loaded, inputs: dict) -> tuple[list[ImageSegment], list[tuple
     vision_cfg = cfg.vision_config
     merge = int(vision_cfg.spatial_merge_size)
     input_ids = inputs["input_ids"]
+    vs_id = getattr(cfg, "vision_start_token_id", None)
+    ve_id = getattr(cfg, "vision_end_token_id", None)
+    if vs_id is None and hasattr(cfg, "text_config"):
+        vs_id = getattr(cfg.text_config, "vision_start_token_id", None)
+        ve_id = getattr(cfg.text_config, "vision_end_token_id", None)
     segs = find_image_segments(
         input_ids,
-        vision_start_id=int(cfg.vision_start_token_id),
-        vision_end_id=int(cfg.vision_end_token_id),
+        vision_start_id=int(vs_id),
+        vision_end_id=int(ve_id),
     )
     grid_thw = inputs["image_grid_thw"]
     validate_against_grid(segs, grid_thw, merge)

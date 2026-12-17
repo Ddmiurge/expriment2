@@ -23,7 +23,7 @@
 from __future__ import annotations
 
 import math
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -160,19 +160,36 @@ def _visual_sdpa_context(visual_module):
 
 
 def _extract_image_embeds(model, pixel_values, image_grid_thw):
-    """兼容 transformers 4.57.1 与 5.x 的 get_image_features 调用（保持梯度畅通且视觉塔走 SDPA）。"""
+    """兼容 transformers 4.57.1 (Qwen3-VL) 与 5.x (Qwen3.5) 的 get_image_features 调用（保持梯度畅通且视觉塔走 SDPA）。"""
     import torch
 
     base = model.model if hasattr(model, "model") else model
-    pv = pixel_values.to(dtype=next(base.visual.parameters()).dtype)
-    with _visual_sdpa_context(base.visual):
+    visual_mod = getattr(base, "visual", None)
+    ref_param = next(visual_mod.parameters()) if visual_mod is not None else next(base.parameters())
+    pv = pixel_values.to(dtype=ref_param.dtype)
+    ctx = _visual_sdpa_context(visual_mod) if visual_mod is not None else nullcontext()
+    with ctx:
+        deepstack = None
         try:
             out = base.get_image_features(pv, image_grid_thw, return_dict=True)
-            image_list = out.pooler_output
-            deepstack = out.deepstack_features
+            if hasattr(out, "pooler_output"):
+                image_list = out.pooler_output
+                deepstack = getattr(out, "deepstack_features", None)
+            elif isinstance(out, tuple) and len(out) == 2 and not isinstance(out[0], torch.Tensor):
+                image_list, deepstack = out
+            else:
+                image_list = out
         except TypeError:
-            image_list, deepstack = base.get_image_features(pv, image_grid_thw)
-    return torch.cat(list(image_list), dim=0), deepstack
+            out = base.get_image_features(pv, image_grid_thw)
+            if isinstance(out, tuple) and len(out) == 2 and isinstance(out[0], (list, tuple)):
+                image_list, deepstack = out
+            else:
+                image_list = out
+    if isinstance(image_list, (list, tuple)):
+        embeds = torch.cat([x.reshape(-1, x.shape[-1]) for x in image_list], dim=0)
+    else:
+        embeds = image_list.reshape(-1, image_list.shape[-1])
+    return embeds, deepstack
 
 
 class _StopAfterProxyLayer(Exception):
@@ -677,25 +694,29 @@ def optimize_sample_pgd(
     image_grid_thw = inputs["image_grid_thw"]
     image_lengths = [gh * gw for gh, gw in grids]
 
+    need_shallow = bool(cfg.use_shallow_attn and cfg.w_attn > 0)
+
     with torch.no_grad():
         base = model.model if hasattr(model, "model") else model
         input_ids = inputs["input_ids"]
         attention_mask = inputs.get("attention_mask")
         all_text_emb = base.get_input_embeddings()(input_ids).detach()
-        if hasattr(base, "compute_3d_position_ids"):
-            position_ids = base.compute_3d_position_ids(
-                input_ids=input_ids,
-                image_grid_thw=image_grid_thw,
-                video_grid_thw=None,
-                inputs_embeds=all_text_emb,
-                attention_mask=attention_mask,
-                past_key_values=None,
-                mm_token_type_ids=inputs.get("mm_token_type_ids"),
-            )
-        else:
-            position_ids, _ = base.get_rope_index(
-                input_ids, image_grid_thw, None, attention_mask=attention_mask
-            )
+        position_ids = None
+        if need_shallow:
+            if hasattr(base, "compute_3d_position_ids"):
+                position_ids = base.compute_3d_position_ids(
+                    input_ids=input_ids,
+                    image_grid_thw=image_grid_thw,
+                    video_grid_thw=None,
+                    inputs_embeds=all_text_emb,
+                    attention_mask=attention_mask,
+                    past_key_values=None,
+                    mm_token_type_ids=inputs.get("mm_token_type_ids"),
+                )
+            else:
+                position_ids, _ = base.get_rope_index(
+                    input_ids, image_grid_thw, None, attention_mask=attention_mask
+                )
 
         clean_imgs: list[torch.Tensor] = []
         for p in image_paths:
@@ -706,12 +727,17 @@ def optimize_sample_pgd(
         clean_embeds, _ = _extract_image_embeds(model, pv_clean, image_grid_thw)
         clean_embeds = clean_embeds.detach()
 
-        image_mask, _ = base.get_placeholder_mask(
-            input_ids,
-            inputs_embeds=all_text_emb,
-            image_features=clean_embeds.to(dtype=all_text_emb.dtype),
-        )
-        visual_pos_masks = image_mask[..., 0]
+        if hasattr(base, "get_placeholder_mask"):
+            image_mask, _ = base.get_placeholder_mask(
+                input_ids,
+                inputs_embeds=all_text_emb,
+                image_features=clean_embeds.to(dtype=all_text_emb.dtype),
+            )
+            visual_pos_masks = image_mask[..., 0] if image_mask.ndim == 3 else image_mask
+        else:
+            img_tok_id = int(getattr(model.config, "image_token_id", -1))
+            visual_pos_masks = input_ids == img_tok_id
+            image_mask = visual_pos_masks.unsqueeze(-1).expand_as(all_text_emb)
         visual_positions = visual_pos_masks[0].nonzero(as_tuple=False).flatten()
         q_pos = query_positions_after_last_image(input_ids, visual_pos_masks)
         text_embeds = all_text_emb[0][q_pos].detach()
@@ -754,7 +780,6 @@ def optimize_sample_pgd(
     best_loss_rank = 0.0
     best_loss_sem = 0.0
     best_view_losses: dict[str, float] = {}
-    need_shallow = bool(cfg.use_shallow_attn and cfg.w_attn > 0)
 
     for step in range(cfg.steps):
         adv_imgs = []
