@@ -16,13 +16,16 @@
 #   MODELS_ROOT=/data/models bash scripts/download_xmodel_weights.sh
 #   SOURCE=hf HF_ENDPOINT=https://hf-mirror.com MODELS_ROOT=/data/models bash scripts/download_xmodel_weights.sh
 #
-#   # 顺带一起下载独立多模态护栏 Llama-Guard-3-11B-Vision：
+# 可选按需只下单个模型（设 ONLY=llava / glm / guard / default）：
+#   ONLY=llava bash scripts/download_xmodel_weights.sh   # 仅下 LLaVA-OneVision-7B
+#   ONLY=glm   bash scripts/download_xmodel_weights.sh   # 仅下 GLM-4.6V-Flash (9B)
 #   WITH_GUARD=1 MODELS_ROOT=/data/models bash scripts/download_xmodel_weights.sh
 
 set -euo pipefail
 
 MODELS_ROOT="${MODELS_ROOT:-${HOME}/models}"
 SOURCE="${SOURCE:-auto}"   # auto | modelscope | hf
+ONLY="${ONLY:-default}"    # default | llava | glm | guard | all
 WITH_GUARD="${WITH_GUARD:-0}"
 HF_ENDPOINT="${HF_ENDPOINT:-https://hf-mirror.com}"
 export HF_ENDPOINT
@@ -76,20 +79,26 @@ PY
 }
 
 # 1. 同族更先进模型：Qwen3.5-9B
-download_one "Qwen/Qwen3.5-9B" "Qwen/Qwen3.5-9B" "Qwen3.5-9B"
+if [ "${ONLY}" = "default" ] || [ "${ONLY}" = "all" ]; then
+    download_one "Qwen/Qwen3.5-9B" "Qwen/Qwen3.5-9B" "Qwen3.5-9B"
+    # 2. 跨家族异构模型：InternVL3.5-8B（官方原生 HF 格式，无需 trust_remote_code 魔改）
+    download_one "OpenGVLab/InternVL3_5-8B-HF" "OpenGVLab/InternVL3_5-8B-HF" "InternVL3_5-8B-HF"
+fi
 
-# 2. 跨家族异构模型：InternVL3.5-8B（官方原生 HF 格式，无需 trust_remote_code 魔改）
-download_one "OpenGVLab/InternVL3_5-8B-HF" "OpenGVLab/InternVL3_5-8B-HF" "InternVL3_5-8B-HF"
+# 3. 顶会多图剪枝标配 7B：LLaVA-OneVision-7B（SigLIP-SO400M 异构视觉塔 + 全套剪枝器兼容）
+if [ "${ONLY}" = "llava" ] || [ "${ONLY}" = "all" ]; then
+    download_one "llava-hf/llava-onevision-qwen2-7b-ov-hf" "llava-hf/llava-onevision-qwen2-7b-ov-hf" "llava-onevision-qwen2-7b-ov-hf"
+fi
 
-# 3. 可选：独立前置多模态护栏 Llama-Guard-3-11B-Vision
-if [ "${WITH_GUARD}" = "1" ]; then
+# 4. 100% 非 Qwen 异构 9B：GLM-4.6V-Flash（CogViT + GLM-4-9B）
+if [ "${ONLY}" = "glm" ] || [ "${ONLY}" = "all" ]; then
+    download_one "ZhipuAI/GLM-4.6V-Flash" "zai-org/GLM-4.6V-Flash" "GLM-4.6V-Flash"
+fi
+
+# 5. 可选：独立前置多模态护栏 Llama-Guard-3-11B-Vision
+if [ "${WITH_GUARD}" = "1" ] || [ "${ONLY}" = "guard" ]; then
     download_one "LLM-Research/Llama-Guard-3-11B-Vision" "meta-llama/Llama-Guard-3-11B-Vision" "Llama-Guard-3-11B-Vision"
 fi
 
 echo ""
-echo "=== 全部指定模型权重下载完成！请在 env/paths.yaml 中填入对应路径： ==="
-echo "  qwen35_9b:      ${MODELS_ROOT}/Qwen3.5-9B"
-echo "  internvl35_8b:  ${MODELS_ROOT}/InternVL3_5-8B-HF"
-if [ "${WITH_GUARD}" = "1" ]; then
-    echo "  llama_guard_3_vision: ${MODELS_ROOT}/Llama-Guard-3-11B-Vision"
-fi
+echo "=== 指定模型权重下载完成（ONLY=${ONLY}）！目录：${MODELS_ROOT} ==="

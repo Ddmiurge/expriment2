@@ -9,6 +9,7 @@
 #   ONLY=t23_internvl: T2.3 InternVL3.5-8B 3 分钟 neutral_seal × none (n=50) 体检
 #   ONLY=t23_gemma   : T2.3 Gemma-3-4B-IT 3 分钟双态门控快筛 (n=50)
 #   ONLY=t23_llava   : T2.3 LLaVA-OneVision-7B 3 分钟双态门控快筛 (n=50)
+#   ONLY=t23_glm     : T2.3 GLM-4.6V-Flash (9B) 3 分钟双态门控快筛 (n=50)
 #
 # 用法示例：
 #   CUDA_VISIBLE_DEVICES=0 ONLY=t21 bash scripts/run_wave12.sh
@@ -163,4 +164,10 @@ if [ "${ONLY}" = "t23_llava" ]; then
     LLAVA_PATH="${LLAVA_PATH:-${HOME}/models/llava-onevision-qwen2-7b-ov-hf}"
     "${QWEN35_PYTHON}" scripts/screen_hetero_models.py \
         --model-path "${LLAVA_PATH}" --tag llava_ov_7b --limit 50
+fi
+
+if [ "${ONLY}" = "t23_glm" ]; then
+    GLM_PATH="${GLM_PATH:-${HOME}/models/GLM-4.6V-Flash}"
+    "${QWEN35_PYTHON}" scripts/screen_hetero_models.py \
+        --model-path "${GLM_PATH}" --tag glm46v_9b --limit 50
 fi
