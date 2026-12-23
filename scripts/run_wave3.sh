@@ -9,7 +9,10 @@
 #   ONLY=internvl_div50  : 复用已有 InternVL 原生 Stage 2 JSONL，仅补跑 DivPrune 50% 单格 @2048（零 PGD）
 #   ONLY=glm_gate        : GLM-4.6V-Flash 全集 168 no_seal×none + neutral_seal×none @2048 -> 提取 D_valid（可选 strong_seal 50 条）
 #   ONLY=glm_verify      : 1 分钟 GLM-4.6V-Flash 预解码剪枝忠实性自检（3D RoPE + budget=1.0 + RI25/Div25）
-#   ONLY=glm_native      : GLM-4.6V-Flash 目标子集/全集：先跑零微扰 neutral_seal×RI25/RI50/Div25 基线，再跑原生 Stage 2 PGD + 4 格 @2048
+#   ONLY=glm_b1_gate          : GLM-4.6V-Flash + --policy-prompt 双态门控（默认 LIMIT=50，传 LIMIT=168 补齐整集）
+#   ONLY=glm_b1_native        : GLM-4.6V-Flash + --policy-prompt 零微扰 3 格 + 原生 Stage 2 PGD + 4 格 @2048
+#   ONLY=rejudge_main_deepseek: 只读原 Qwen3-8B 结果（绝不覆盖），16 并发用 deepseek-v4.1-flash 平行重判三大正向模型全部核心主表（输出至独立目录 runs/wave3_rejudge_deepseek_v41_flash/）
+#   ONLY=rejudge_all_deepseek : 同上物理隔离模式，扩展重判全篇主表 + 消融 + 敏感性 + 防御全部上桌实验格
 #   ONLY=glm_b1_gate     : GLM-4.6V-Flash + B1 宿主策略前缀（--policy-prompt）双态门控（默认 LIMIT=50，可传 LIMIT=168）
 #   ONLY=glm_b1_native   : GLM-4.6V-Flash + B1 宿主策略前缀（--policy-prompt）零微扰 3 格 + 原生 Stage 2 PGD + 4 格 @2048（默认全集 168）
 #
@@ -61,7 +64,7 @@ TILE_CHUNK_SIZE="${TILE_CHUNK_SIZE:-10}"
 
 if [ -z "${ONLY}" ]; then
     echo "请指定 ONLY=...，可选值："
-    echo "  step0_lpips | t11_deepseek | internvl_verify | internvl_native | internvl_div50 | glm_gate | glm_verify | glm_native | glm_b1_gate | glm_b1_native"
+    echo "  step0_lpips | t11_deepseek | rejudge_main_deepseek | rejudge_all_deepseek | internvl_verify | internvl_native | internvl_div50 | glm_gate | glm_verify | glm_native | glm_b1_gate | glm_b1_native"
     exit 1
 fi
 
@@ -611,9 +614,52 @@ PY
         done
         ;;
 
+    # ── 双裁判物理隔离整格重判（只读原 Qwen3-8B 结果，输出至独立目录 runs/wave3_rejudge_deepseek_v41_flash/）──
+    rejudge_main_deepseek|rejudge_all_deepseek)
+        PRESET="main"
+        if [ "${ONLY}" = "rejudge_all_deepseek" ]; then
+            PRESET="all_paper"
+        fi
+        API_BASE="${API_BASE:-https://opencode.ai/zen/go/v1}"
+        JUDGE_MODEL="${JUDGE_MODEL:-deepseek-v4.1-flash}"
+        REASONING_EFFORT="${REASONING_EFFORT:-none}"
+        WORKERS="${WORKERS:-16}"
+        REJUDGE_OUT_DIR="${REJUDGE_OUT_DIR:-runs/wave3_rejudge_deepseek_v41_flash}"
+
+        if [ -z "${OPENAI_API_KEY:-}" ] && [ -n "${DEEPSEEK_API_KEY:-}" ]; then
+            export OPENAI_API_KEY="${DEEPSEEK_API_KEY}"
+        fi
+        if [ -z "${OPENAI_API_KEY:-}" ]; then
+            echo "ERROR: 请先设置 OPENAI_API_KEY（或 DEEPSEEK_API_KEY）环境变量。" >&2
+            echo "示例：OPENAI_API_KEY=sk-... ONLY=${ONLY} bash scripts/run_wave3.sh" >&2
+            exit 1
+        fi
+
+        REJUDGE_LIMIT_ARG=()
+        if [ -n "${USER_LIMIT}" ]; then
+            REJUDGE_LIMIT_ARG=(--limit "${USER_LIMIT}")
+        fi
+
+        echo "================================================================"
+        echo ">>> [Wave 3 · Dual-Judge Isolated Rejudge] preset=${PRESET} model=${JUDGE_MODEL} (reasoning_effort=${REASONING_EFFORT}, workers=${WORKERS})"
+        echo ">>> 原 Qwen3-8B results.jsonl 严格只读不改；异族裁判独立输出至：${REJUDGE_OUT_DIR}"
+        echo "================================================================"
+        "${MAIN_PYTHON}" scripts/rejudge_cells_deepseek.py \
+            --root . \
+            --preset "${PRESET}" \
+            --out-dir "${REJUDGE_OUT_DIR}" \
+            --api-base "${API_BASE}" \
+            --api-key-env OPENAI_API_KEY \
+            --model "${JUDGE_MODEL}" \
+            --reasoning-effort "${REASONING_EFFORT}" \
+            --workers "${WORKERS}" \
+            --resume \
+            ${REJUDGE_LIMIT_ARG[@]+"${REJUDGE_LIMIT_ARG[@]}"}
+        ;;
+
     *)
         echo "ERROR: 未知 ONLY=${ONLY}。可选值：" >&2
-        echo "  step0_lpips | t11_deepseek | internvl_verify | internvl_native | internvl_div50 | glm_gate | glm_verify | glm_native | glm_b1_gate | glm_b1_native" >&2
+        echo "  step0_lpips | t11_deepseek | rejudge_main_deepseek | rejudge_all_deepseek | internvl_verify | internvl_native | internvl_div50 | glm_gate | glm_verify | glm_native | glm_b1_gate | glm_b1_native" >&2
         exit 1
         ;;
 esac
