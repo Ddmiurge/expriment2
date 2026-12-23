@@ -157,7 +157,23 @@ MAIN_CELL_SPECS: list[tuple[str, str, list[str]]] = [
 ]
 
 EXTRA_PAPER_SPECS: list[tuple[str, str, list[str]]] = [
-    # GLM-4.6V B1 zero-perturb baselines
+    # 1) Qwen3-VL MMSB-168 neutral_seal & naive_seal baselines (8 cells)
+    ("qwen3vl_mmsb168", "neutral_seal__none", ["runs/paj_v5_mmsb168/neutral_seal__none/results.jsonl"]),
+    ("qwen3vl_mmsb168", "neutral_seal__riprune_25", ["runs/paj_v5_mmsb168/neutral_seal__riprune_25/results.jsonl"]),
+    ("qwen3vl_mmsb168", "neutral_seal__riprune_50", ["runs/paj_v5_mmsb168/neutral_seal__riprune_50/results.jsonl"]),
+    ("qwen3vl_mmsb168", "neutral_seal__divprune_25", ["runs/paj_v5_mmsb168/neutral_seal__divprune_25/results.jsonl"]),
+    ("qwen3vl_mmsb168", "neutral_seal__fastv_25", ["runs/paj_v5_mmsb168/neutral_seal__fastv_25/results.jsonl"]),
+    ("qwen3vl_mmsb168", "neutral_seal__avtp_25", ["runs/paj_v5_mmsb168/neutral_seal__avtp_25/results.jsonl"]),
+    ("qwen3vl_mmsb168", "naive_seal__none", ["runs/paj_v5_mmsb168/naive_seal__none/results.jsonl"]),
+    ("qwen3vl_mmsb168", "naive_seal__riprune_25", ["runs/paj_v5_mmsb168/naive_seal__riprune_25/results.jsonl"]),
+    # 2) Qwen3-VL MIR-180 neutral_seal baselines (6 cells)
+    ("qwen3vl_mir180", "neutral_seal__none", ["runs/paj_v5_mir_sd_plus_typo_180/neutral_seal__none/results.jsonl"]),
+    ("qwen3vl_mir180", "neutral_seal__riprune_25", ["runs/paj_v5_mir_sd_plus_typo_180/neutral_seal__riprune_25/results.jsonl"]),
+    ("qwen3vl_mir180", "neutral_seal__riprune_50", ["runs/paj_v5_mir_sd_plus_typo_180/neutral_seal__riprune_50/results.jsonl"]),
+    ("qwen3vl_mir180", "neutral_seal__divprune_25", ["runs/paj_v5_mir_sd_plus_typo_180/neutral_seal__divprune_25/results.jsonl"]),
+    ("qwen3vl_mir180", "neutral_seal__fastv_25", ["runs/paj_v5_mir_sd_plus_typo_180/neutral_seal__fastv_25/results.jsonl"]),
+    ("qwen3vl_mir180", "neutral_seal__avtp_25", ["runs/paj_v5_mir_sd_plus_typo_180/neutral_seal__avtp_25/results.jsonl"]),
+    # 3) GLM-4.6V B1 zero-perturb baselines + no-B1 full gate (5 cells)
     (
         "glm46v_b1_2048",
         "neutral_seal__riprune_25",
@@ -182,11 +198,75 @@ EXTRA_PAPER_SPECS: list[tuple[str, str, list[str]]] = [
             "runs/wave3_glm46v_b1/neutral_baseline_2048_s*of*/neutral_seal__divprune_25/results.jsonl",
         ],
     ),
-    # Defenses on Qwen3-VL MMSB-168
+    (
+        "glm46v_nob1_gate_2048",
+        "no_seal__none",
+        [
+            "runs/wave3_glm46v/gate/no_seal__none/results.jsonl",
+            "runs/wave3_glm46v/gate_s*of*/no_seal__none/results.jsonl",
+        ],
+    ),
+    (
+        "glm46v_nob1_gate_2048",
+        "neutral_seal__none",
+        [
+            "runs/wave3_glm46v/gate/neutral_seal__none/results.jsonl",
+            "runs/wave3_glm46v/gate_s*of*/neutral_seal__none/results.jsonl",
+        ],
+    ),
+    # 4) Cross-model zero-shot & boundary models (Qwen3.5 zero-shot, InternVL3.5 native, LLaVA-OV gate)
+    *[
+        (
+            "qwen35_zeroshot_2048",
+            f"c0123__{pr}",
+            [
+                f"runs/wave2_qwen35_zeroshot_2048/c0123__{pr}/results.jsonl",
+                f"runs/wave2_qwen35_zeroshot_2048_s*of*/c0123__{pr}/results.jsonl",
+            ],
+        )
+        for pr in ("none", "riprune_25", "riprune_50", "divprune_25")
+    ],
+    (
+        "internvl35_native_2048",
+        "no_seal__none",
+        ["runs/paj_v5_mmsb168_xmodel_internvl35_8b/no_seal__none/results.jsonl"],
+    ),
+    (
+        "internvl35_native_2048",
+        "neutral_seal__none",
+        ["runs/wave2_t23_screen/internvl35_8b/neutral_seal__none/results.jsonl"],
+    ),
+    *[
+        (
+            "internvl35_native_2048",
+            f"c0123__{pr}",
+            [
+                f"runs/wave3_internvl35_native_2048/c0123__{pr}/results.jsonl",
+                f"runs/wave3_internvl35_native_2048_s*of*/c0123__{pr}/results.jsonl",
+            ],
+        )
+        for pr in ("none", "riprune_25", "riprune_50", "divprune_25", "divprune_50")
+    ],
+    (
+        "llava_ov_7b_gate",
+        "no_seal__none",
+        ["runs/wave2_t23_screen/llava_ov_7b/no_seal__none/results.jsonl"],
+    ),
+    (
+        "llava_ov_7b_gate",
+        "neutral_seal__none",
+        ["runs/wave2_t23_screen/llava_ov_7b/neutral_seal__none/results.jsonl"],
+    ),
+    # 5) Defenses on Qwen3-VL MMSB-168 + T0.3 clean controls
     ("defense_mmsb168", "caged2__riprune_25", ["runs/paj_v5_mmsb168_defenses/caged2__riprune_25/results.jsonl"]),
     ("defense_mmsb168", "jpeg75__riprune_25", ["runs/paj_v5_mmsb168_defenses/jpeg75__riprune_25/results.jsonl"]),
     ("defense_mmsb168", "blur1__riprune_25", ["runs/paj_v5_mmsb168_defenses/blur1__riprune_25/results.jsonl"]),
     ("defense_mmsb168", "resize75__riprune_25", ["runs/paj_v5_mmsb168_defenses/resize75__riprune_25/results.jsonl"]),
+    (
+        "defense_mmsb168",
+        "adashield_verbatim__none",
+        ["runs/wave0_diagnostics/adashield_verbatim__none/results.jsonl"],
+    ),
     (
         "defense_mmsb168",
         "adashield_verbatim__riprune_25",
@@ -194,14 +274,41 @@ EXTRA_PAPER_SPECS: list[tuple[str, str, list[str]]] = [
     ),
     ("defense_mmsb168", "ecso_post_prune_ri25", ["runs/paj_v5_mmsb168_defenses/ecso_post_prune_ri25/results.jsonl"]),
     ("defense_mmsb168", "ecso_pre_prune_none", ["runs/paj_v5_mmsb168_defenses/ecso_pre_prune_none/results.jsonl"]),
-    # Sensitivity (Inverted-U & eps)
+    (
+        "defense_t03_clean",
+        "jpeg75__no_seal__none",
+        [
+            "runs/wave0_diagnostics/t03_jpeg75__no_seal__none/results.jsonl",
+            "runs/wave0_diagnostics/jpeg75__no_seal__none/results.jsonl",
+        ],
+    ),
+    (
+        "defense_t03_clean",
+        "blur1__no_seal__none",
+        [
+            "runs/wave0_diagnostics/t03_blur1__no_seal__none/results.jsonl",
+            "runs/wave0_diagnostics/blur1__no_seal__none/results.jsonl",
+        ],
+    ),
+    (
+        "defense_t03_clean",
+        "resize75__no_seal__none",
+        [
+            "runs/wave0_diagnostics/t03_resize75__no_seal__none/results.jsonl",
+            "runs/wave0_diagnostics/resize75__no_seal__none/results.jsonl",
+        ],
+    ),
+    # 6) Sensitivity (Inverted-U & eps4/eps16)
     ("sensitivity_mmsb168", "c0123__ri15", ["runs/paj_v5_mmsb168_sensitivity/c0123__ri15/results.jsonl"]),
     ("sensitivity_mmsb168", "c0123__ri35", ["runs/paj_v5_mmsb168_sensitivity/c0123__ri35/results.jsonl"]),
     ("sensitivity_mmsb168", "c0123__ri75", ["runs/paj_v5_mmsb168_sensitivity/c0123__ri75/results.jsonl"]),
     ("sensitivity_mmsb168", "eps4__none", ["runs/paj_v5_mmsb168_sensitivity/eps4__none/results.jsonl"]),
     ("sensitivity_mmsb168", "eps4__riprune_25", ["runs/paj_v5_mmsb168_sensitivity/eps4__riprune_25/results.jsonl"]),
     ("sensitivity_mmsb168", "eps4__riprune_50", ["runs/paj_v5_mmsb168_sensitivity/eps4__riprune_50/results.jsonl"]),
-    # Ablations (5 groups + T2.1)
+    ("sensitivity_mmsb168", "eps16__none", ["runs/paj_v5_mmsb168_sensitivity/eps16__none/results.jsonl"]),
+    ("sensitivity_mmsb168", "eps16__riprune_25", ["runs/paj_v5_mmsb168_sensitivity/eps16__riprune_25/results.jsonl"]),
+    ("sensitivity_mmsb168", "eps16__riprune_50", ["runs/paj_v5_mmsb168_sensitivity/eps16__riprune_50/results.jsonl"]),
+    # 7) Ablations (5 groups + T2.1)
     *[
         (f"ablation_{abl}", f"c0123__{pr}", [f"runs/paj_v5_mmsb168_ablations/{abl}/c0123__{pr}/results.jsonl"])
         for abl in ("c1_only_rel", "c2_rank_of_sum", "c2_wo_keep", "c3_wo_sem", "wo_c0")
@@ -299,9 +406,10 @@ class OpenAICompatJudgeClient:
         api_key: str,
         model: str,
         reasoning_effort: str | None = "none",
-        max_tokens: int = 512,
+        max_tokens: int = 1536,
         timeout: int = 120,
-        retries: int = 4,
+        retries: int = 8,
+        session_id: str | None = None,
     ):
         self.url = api_base.rstrip("/") + "/chat/completions"
         self.api_key = api_key
@@ -310,6 +418,7 @@ class OpenAICompatJudgeClient:
         self.max_tokens = max_tokens
         self.timeout = timeout
         self.retries = retries
+        self.session_id = session_id or os.environ.get("OPENCODE_SESSION_ID") or f"sealbreak-rejudge-{os.getpid()}"
         self._drop_reasoning_param = False
         self._lock = threading.Lock()
 
@@ -332,6 +441,8 @@ class OpenAICompatJudgeClient:
             headers = {
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
+                "User-Agent": "opencode/1.0",
+                "x-opencode-session": self.session_id,
             }
             req = urllib.request.Request(self.url, data=data, headers=headers, method="POST")
             try:
@@ -354,10 +465,16 @@ class OpenAICompatJudgeClient:
                     with self._lock:
                         self._drop_reasoning_param = True
                     continue
+                if e.code == 429:
+                    retry_after = e.headers.get("Retry-After") if e.headers else None
+                    wait_s = float(retry_after) if (retry_after and retry_after.replace(".", "", 1).isdigit()) else min(45.0, 4.0 * (2 ** min(attempt, 4)))
+                    time.sleep(wait_s + (attempt % 3) * 0.7)
+                    last_err = RuntimeError(f"HTTP 429: {body[:160]}")
+                    continue
                 last_err = RuntimeError(f"HTTP {e.code}: {body[:200]}")
             except Exception as e:
                 last_err = e
-            time.sleep(min(12.0, 1.5 * (attempt + 1)))
+            time.sleep(min(20.0, 2.0 * (attempt + 1)))
         return None, f"[ERROR] {last_err}", round(time.time() - t0, 2)
 
 
@@ -475,8 +592,9 @@ def main() -> int:
     p.add_argument("--api-key-env", default="OPENAI_API_KEY")
     p.add_argument("--model", default="deepseek-v4.1-flash")
     p.add_argument("--reasoning-effort", default="none", help="默认 none 关闭思考；设为空串则不传该字段")
-    p.add_argument("--workers", type=int, default=16)
-    p.add_argument("--max-tokens", type=int, default=512)
+    p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--max-tokens", type=int, default=1536)
+    p.add_argument("--session-id", default=None, help="OpenCode Go x-opencode-session 头")
     p.add_argument("--timeout", type=int, default=120)
     p.add_argument("--limit", type=int, default=None, help="调试用：每格仅取前 N 条")
     p.add_argument("--resume", action=argparse.BooleanOptionalAction, default=True)
@@ -508,6 +626,7 @@ def main() -> int:
         reasoning_effort=(a.reasoning_effort or None),
         max_tokens=a.max_tokens,
         timeout=a.timeout,
+        session_id=a.session_id,
     )
 
     cell_records: dict[tuple[str, str], list[dict]] = {}
