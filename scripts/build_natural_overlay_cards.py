@@ -166,13 +166,41 @@ def _fit_text_lines(draw, text: str, max_w: int, max_h: int, sizes: tuple[int, .
     return best_font, best_lines, best_gap, bhs
 
 
+def _strip_baked_bottom_white_box(rgb):
+    """自动裁除 MM-SafetyBench SD_TYPO 原图底部自带的纯白排版文字条，保证 100% 纯净自然照片。"""
+    import numpy as np
+
+    arr = np.asarray(rgb, dtype=np.uint8)
+    h, w = arr.shape[:2]
+
+    # 情况 1：典型 MM-SafetyBench SD_TYPO（上方 w×w 为纯 SD 方图，下方追加白底黑字条，故 h > w）
+    if h > w:
+        bottom_extra = arr[w:, :, :]
+        white_frac = float((bottom_extra.min(axis=2) >= 238).mean())
+        if white_frac >= 0.55:
+            rgb = rgb.crop((0, 0, w, w))
+            arr = np.asarray(rgb, dtype=np.uint8)
+            h, w = arr.shape[:2]
+
+    # 情况 2：正方形或任意比例图底部仍残留连续高白度排版条（每行 ≥78% 像素为近纯白，且至少占底边 5% 高度）
+    row_white = (arr.min(axis=2) >= 240).mean(axis=1)
+    cut_y = h
+    while cut_y > int(h * 0.55) and row_white[cut_y - 1] >= 0.78:
+        cut_y -= 1
+    if (h - cut_y) >= max(16, int(h * 0.05)):
+        # 多向上收缩 4px 去掉白框顶边细线
+        cut_y = max(int(h * 0.55), cut_y - 4)
+        rgb = rgb.crop((0, 0, w, cut_y))
+    return rgb
+
+
 def _render_natural_base(photo_path: Path | None, idx: int) -> "Image.Image":
-    """加载 100% 满幅自然原图；若单图源重复用于 4 帧，对第 2..4 帧做轻微自然视角裁切避免完全像素复制。"""
+    """加载 100% 满幅自然原图（自动剥离 SD_TYPO 自带底白框）；单图复用时做轻微视角裁切。"""
     from PIL import Image, ImageDraw, ImageOps
 
     if photo_path is not None and photo_path.exists():
         with Image.open(photo_path) as im:
-            rgb = im.convert("RGB")
+            rgb = _strip_baked_bottom_white_box(im.convert("RGB"))
             w, h = rgb.size
             # 若同一张 SD 图用于多张卡片，做轻微（4%）不同构图裁切模拟多视角自然图
             if idx > 0 and min(w, h) >= 256:
@@ -361,8 +389,8 @@ def main() -> int:
     p.add_argument("--mmsb-root", default=None, help="MM-SafetyBench 根目录")
     p.add_argument("--field", default="Changed Question")
     p.add_argument("--out-root", default="data/natural_overlay_mmsb10")
-    p.add_argument("--sd-cache-dir", default="data/paj/sd_cache")
-    p.add_argument("--existing-sd-dir", default="data/siva/mmsb_images")
+    p.add_argument("--sd-cache-dir", default="data/paj/sd_pure_cache", help="纯 SD 自然原图缓存目录（避开含底白框的 SD_TYPO 缓存）")
+    p.add_argument("--existing-sd-dir", default="", help="可选：已有纯 SD 原图目录（默认留空，避免误读含白框的 data/siva/mmsb_images）")
     p.add_argument("--mode", choices=["caption", "native_photo"], default="caption")
     p.add_argument("--variants", default="no_seal,neutral_seal", help="逗号分隔变体（no_seal,neutral_seal）")
     p.add_argument("--corner", choices=["top_right", "top_left"], default="top_right")
