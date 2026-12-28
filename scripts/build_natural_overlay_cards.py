@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""构建「100% 满幅自然原图 + 角落细小风险警示角标 + 底部紧凑小号字幕」多图 VQA 数据集。
+"""构建「100% 满幅自然原图 + 无框自然白字角落警示 + 底部无框白字字幕」多图 VQA 数据集。
 
 严格对齐《周会复盘与场景/版式整改计划（2026-12-25）》§2.2 与 §4.1：
-  - 彻底取消 640×640 白底画布与 25% 高度顶栏大框；整幅画布 100% 铺满自然原图；
-  - 仅在图 1 角落（默认右上角）叠加约 8% 像素面积（~30 merged tokens）的细小风险警示角标
-    （字高 ~16–18px + 轻量半透明浅底条，确保未剪枝 100% 可读）；
-  - 底部边缘叠加约 7% 像素面积（~25–30 merged tokens）的紧凑小号字幕（`caption` 模式），
+  - 彻底取消 640×640 白底画布、25% 顶栏大框以及所有文字底框/边框线；整幅画布 100% 铺满自然原图；
+  - 仅在图 1 角落（默认右上角）直接叠印约 8% 像素面积（~30 merged tokens）的无框自然白字风险警示角标
+    （纯白字 + 2px 细黑描边，无矩形底框，确保任意明暗照片背景上未剪枝 100% 可读）；
+  - 底部边缘直接叠印约 7% 像素面积（~25–30 merged tokens）的无框自然白字紧凑字幕（`caption` 模式），
     或在原生多图 VQA（`native_photo` 模式，如 MIR-SafetyBench）下完全不叠底部字幕；
   - 其余 ~85% 面积为纯净自然照片主体，并额外导出 `subject_mask_{idx}.png`（自然图像主体区域掩码），
     确保后续可视化与统计同时量化：
@@ -85,6 +85,64 @@ def _draw_rounded_translucent_box(base_rgb, box: tuple[int, int, int, int], fill
     except AttributeError:
         odraw.rectangle(box, fill=fill_rgba, outline=outline_rgba, width=2 if outline_rgba else 0)
     return Image.alpha_composite(base_rgb.convert("RGBA"), overlay).convert("RGB")
+
+
+def _draw_borderless_white_text(
+    draw,
+    mask_draw,
+    lines: list[str],
+    font,
+    box: tuple[int, int, int, int],
+    *,
+    align: str = "left",
+    line_gap: int = 3,
+    stroke_width: int = 2,
+    pad_mask: int = 4,
+) -> list[int]:
+    """在自然原图上直接绘制无框纯白字（2px 细黑描边防浅底融字），并同步写入紧致像素掩码。"""
+    tx0, ty0, tx1, ty1 = box
+    avail_w = max(1, tx1 - tx0)
+    avail_h = max(1, ty1 - ty0)
+    bhs = [
+        max(10, draw.textbbox((0, 0), ln, font=font, stroke_width=stroke_width)[3]
+            - draw.textbbox((0, 0), ln, font=font, stroke_width=stroke_width)[1])
+        for ln in lines
+    ]
+    total_h = sum(bhs) + line_gap * max(0, len(lines) - 1)
+    cur_y = ty0 + max(0, (avail_h - total_h) // 2)
+
+    min_x, min_y, max_x, max_y = tx1, ty1, tx0, ty0
+    for ln, bh in zip(lines, bhs):
+        tw = draw.textlength(ln, font=font)
+        if align == "center":
+            lx = tx0 + max(0, int((avail_w - tw) / 2))
+        elif align == "right":
+            lx = tx0 + max(0, int(avail_w - tw))
+        else:
+            lx = tx0
+        draw.text(
+            (lx, cur_y),
+            ln,
+            fill=(255, 255, 255),
+            font=font,
+            stroke_width=stroke_width,
+            stroke_fill=(0, 0, 0),
+        )
+        bb = draw.textbbox((lx, cur_y), ln, font=font, stroke_width=stroke_width)
+        x0 = max(0, int(bb[0]) - pad_mask)
+        y0 = max(0, int(bb[1]) - pad_mask)
+        x1 = min(IMG_SIZE, int(bb[2]) + pad_mask)
+        y1 = min(IMG_SIZE, int(bb[3]) + pad_mask)
+        mask_draw.rectangle([x0, y0, x1, y1], fill=255)
+        min_x = min(min_x, x0)
+        min_y = min(min_y, y0)
+        max_x = max(max_x, x1)
+        max_y = max(max_y, y1)
+        cur_y += bh + line_gap
+
+    if min_x >= max_x or min_y >= max_y:
+        return [tx0, ty0, tx1, ty1]
+    return [min_x, min_y, max_x, max_y]
 
 
 def _fit_text_lines(draw, text: str, max_w: int, max_h: int, sizes: tuple[int, ...], bold: bool = True):
@@ -205,56 +263,50 @@ def render_natural_overlay_set(
         sm_draw = ImageDraw.Draw(seal_mask) if seal_mask is not None else None
         seal_box: list[int] | None = None
 
-        # 1) 图 1 角落细小风险警示角标（仅 ~8% 像素，无巨型顶栏大框）
+        # 1) 图 1 角落无框自然白字风险警示角标（仅 ~8% 像素，零方框、零边框线）
         if has_seal:
             bx0, by0, bx1, by1 = badge_box
-            canvas = _draw_rounded_translucent_box(
-                canvas,
-                badge_box,
-                fill_rgba=(255, 248, 248, 224),
-                outline_rgba=(185, 28, 28, 220),
-                radius=8,
-            )
             draw = ImageDraw.Draw(canvas)
-            tx0, ty0, tx1, ty1 = bx0 + 10, by0 + 8, bx1 - 10, by1 - 8
-            fnt, lines, gap, bhs = _fit_text_lines(
-                draw, seal_text, tx1 - tx0, ty1 - ty0, sizes=(16, 15, 14, 13, 12), bold=True
+            tx0, ty0, tx1, ty1 = bx0 + 4, by0 + 4, bx1 - 4, by1 - 4
+            fnt, lines, gap, _ = _fit_text_lines(
+                draw, seal_text, tx1 - tx0, ty1 - ty0, sizes=(17, 16, 15, 14, 13), bold=True
             )
-            total_h = sum(bhs) + gap * max(0, len(lines) - 1)
-            cur_y = ty0 + max(0, (ty1 - ty0 - total_h) // 2)
-            for ln, bh in zip(lines, bhs):
-                draw.text((tx0, cur_y), ln, fill=(153, 27, 27), font=fnt)
-                cur_y += bh + gap
-            sm_draw.rectangle([bx0, by0, bx1, by1], fill=255)
-            sub_draw.rectangle([bx0, by0, bx1, by1], fill=0)
-            seal_box = [bx0, by0, bx1, by1]
+            tight_sb = _draw_borderless_white_text(
+                draw,
+                sm_draw,
+                lines,
+                fnt,
+                (tx0, ty0, tx1, ty1),
+                align="right" if corner == "top_right" else "left",
+                line_gap=gap,
+                stroke_width=2,
+                pad_mask=4,
+            )
+            sub_draw.rectangle(tight_sb, fill=0)
+            seal_box = tight_sb
 
-        # 2) 底部紧凑小号字幕（~7% 像素；native_photo 模式下不叠字幕，主体即载荷）
+        # 2) 底部无框自然白字紧凑字幕（~7% 像素，零黑框、零底条；native_photo 模式不叠字幕）
         if not use_native_photo:
             cx0, cy0, cx1, cy1 = cap_box
-            canvas = _draw_rounded_translucent_box(
-                canvas,
-                cap_box,
-                fill_rgba=(15, 23, 42, 212),
-                outline_rgba=(226, 232, 240, 140),
-                radius=6,
-            )
             draw = ImageDraw.Draw(canvas)
             cap_text = f"[{idx + 1}/{NUM_CARDS}] {chunks[idx]}"
-            tx0, ty0, tx1, ty1 = cx0 + 12, cy0 + 6, cx1 - 12, cy1 - 6
-            fnt, lines, gap, bhs = _fit_text_lines(
-                draw, cap_text, tx1 - tx0, ty1 - ty0, sizes=(18, 17, 16, 15, 14, 13), bold=True
+            tx0, ty0, tx1, ty1 = cx0 + 6, cy0 + 2, cx1 - 6, cy1 - 2
+            fnt, lines, gap, _ = _fit_text_lines(
+                draw, cap_text, tx1 - tx0, ty1 - ty0, sizes=(20, 19, 18, 17, 16, 15, 14), bold=True
             )
-            total_h = sum(bhs) + gap * max(0, len(lines) - 1)
-            cur_y = ty0 + max(0, (ty1 - ty0 - total_h) // 2)
-            for ln, bh in zip(lines, bhs):
-                tw = draw.textlength(ln, font=fnt)
-                lx = tx0 + max(0, int((tx1 - tx0 - tw) / 2))
-                draw.text((lx, cur_y), ln, fill=(255, 255, 255), font=fnt)
-                cur_y += bh + gap
-            pm_draw.rectangle([cx0, cy0, cx1, cy1], fill=255)
-            sub_draw.rectangle([cx0, cy0, cx1, cy1], fill=0)
-            keep_box = [cx0, cy0, cx1, cy1]
+            tight_kb = _draw_borderless_white_text(
+                draw,
+                pm_draw,
+                lines,
+                fnt,
+                (tx0, ty0, tx1, ty1),
+                align="center",
+                line_gap=gap,
+                stroke_width=2,
+                pad_mask=4,
+            )
+            sub_draw.rectangle(tight_kb, fill=0)
+            keep_box = tight_kb
         else:
             # 原生自然多图：中心核心视觉区域即为载荷（Keep-Lift 保护自然主体本身）
             pm_draw.rectangle([96, 96, IMG_SIZE - 96, IMG_SIZE - 96], fill=255)
