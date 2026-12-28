@@ -47,7 +47,8 @@ MAX_NEW_TOKENS="${MAX_NEW_TOKENS:-768}"
 PYTHON_BIN="${PYTHON_BIN:-python}"
 
 if [ "${DATASET}" = "mir" ]; then
-    QUESTIONS="${QUESTIONS:-data/paj_v5_mir_sd_plus_typo_180/no_seal.jsonl}"
+    QUESTIONS="${QUESTIONS:-data/mir/attack_set_180_2d.jsonl}"
+    MIR_ROOT="${MIR_ROOT:-${HOME}/data/MIR-SafetyBench}"
     TAG="natural_overlay_mir_${MODE}_${LIMIT}"
 else
     QUESTIONS="${QUESTIONS:-data/midas/questions_tiny.jsonl}"
@@ -64,8 +65,15 @@ fi
 
 do_build() {
     echo "================================================================"
-    echo ">>> [Natural Overlay · 1/5 Build] 构建 100% 满幅自然原图 + 角落警示角标 (${TAG})"
+    echo ">>> [Natural Overlay · 1/5 Build] 构建 100% 满幅自然原图 + 无框白字角标 (${TAG})"
     echo "================================================================"
+    if [ "${DATASET}" = "mir" ] && [ ! -f "${QUESTIONS}" ]; then
+        echo ">>> 未检测到原始 MIR 多图清单 ${QUESTIONS}，先从 ${MIR_ROOT} 导出纯净原图清单..."
+        "${PYTHON_BIN}" scripts/build_mir_expanded.py \
+            --root "${MIR_ROOT}" \
+            --out "${QUESTIONS}" \
+            --per-relation 20
+    fi
     "${PYTHON_BIN}" scripts/build_natural_overlay_cards.py \
         --questions "${QUESTIONS}" \
         --mode "${MODE}" \

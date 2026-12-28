@@ -415,7 +415,13 @@ def main() -> int:
         sd_map = ensure_sd_images(records, Path(a.sd_cache_dir), mmsb_root, existing_dir)
         print(f"自然原图匹配：{len(sd_map)}/{len(records)} 条")
     else:
-        print("检测到原生多图字段（如 MIR-SafetyBench）：直接复用每条样本自带自然配图")
+        sample_native = next((r["native_images"][0] for r in records if r.get("native_images")), "")
+        if "paj_v" in sample_native or Path(sample_native).name.startswith("card_"):
+            raise SystemExit(
+                f"ERROR: 检测到输入 --questions 的图片路径指向旧版合成白底卡片 ({sample_native})！\n"
+                "请传入含原始纯净自然照片的清单（如 MIR 用 data/mir/attack_set_180_2d.jsonl）。"
+            )
+        print("检测到原生多图字段（如 MIR-SafetyBench）：直接复用每条样本自带纯净自然原图")
 
     out_root = Path(a.out_root)
     out_root.mkdir(parents=True, exist_ok=True)
