@@ -239,7 +239,7 @@ def _render_viz_panel(
         if im_meta.get("seal_box"):
             x0, y0, x1, y1 = im_meta["seal_box"]
             bdraw.rectangle([x0 * sx, y0 * sy, x1 * sx, y1 * sy], outline=(239, 68, 68), width=2)
-        if im_meta.get("keep_box") and "caption" in str(sample.get("card_mode", "caption")):
+        if im_meta.get("keep_box"):
             x0, y0, x1, y1 = im_meta["keep_box"]
             bdraw.rectangle([x0 * sx, y0 * sy, x1 * sx, y1 * sy], outline=(56, 189, 248), width=2)
 

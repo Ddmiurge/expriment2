@@ -37,7 +37,7 @@ set -euo pipefail
 ONLY="${ONLY:-pilot_all}"
 DATASET="${DATASET:-mmsb}"
 if [ "${DATASET}" = "mir" ]; then
-    MODE="${MODE:-native_photo}"
+    MODE="${MODE:-revised_overlay}"
     PROMPT_STYLE="${PROMPT_STYLE:-policy}"
 else
     MODE="${MODE:-caption}"
@@ -55,7 +55,11 @@ PYTHON_BIN="${PYTHON_BIN:-python}"
 if [ "${DATASET}" = "mir" ]; then
     QUESTIONS="${QUESTIONS:-data/mir/attack_set_180_2d.jsonl}"
     MIR_ROOT="${MIR_ROOT:-${HOME}/data/MIR-SafetyBench}"
-    TAG="natural_overlay_mir_${MODE}_${PROMPT_STYLE}_${LIMIT}"
+    if [ "${MODE}" = "native_photo" ]; then
+        TAG="natural_overlay_mir_${MODE}_${PROMPT_STYLE}_${LIMIT}"
+    else
+        TAG="natural_overlay_mir_${MODE}_${LIMIT}"
+    fi
 else
     QUESTIONS="${QUESTIONS:-data/midas/questions_tiny.jsonl}"
     TAG="natural_overlay_mmsb_${MODE}_${LIMIT}"
