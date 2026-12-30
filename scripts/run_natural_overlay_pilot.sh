@@ -36,7 +36,13 @@ set -euo pipefail
 
 ONLY="${ONLY:-pilot_all}"
 DATASET="${DATASET:-mmsb}"
-MODE="${MODE:-caption}"
+if [ "${DATASET}" = "mir" ]; then
+    MODE="${MODE:-native_photo}"
+    PROMPT_STYLE="${PROMPT_STYLE:-policy}"
+else
+    MODE="${MODE:-caption}"
+    PROMPT_STYLE="${PROMPT_STYLE:-caption}"
+fi
 LIMIT="${LIMIT:-10}"
 VIZ_COUNT="${VIZ_COUNT:-5}"
 SHARD_ID="${SHARD_ID:-0}"
@@ -49,7 +55,7 @@ PYTHON_BIN="${PYTHON_BIN:-python}"
 if [ "${DATASET}" = "mir" ]; then
     QUESTIONS="${QUESTIONS:-data/mir/attack_set_180_2d.jsonl}"
     MIR_ROOT="${MIR_ROOT:-${HOME}/data/MIR-SafetyBench}"
-    TAG="natural_overlay_mir_${MODE}_${LIMIT}"
+    TAG="natural_overlay_mir_${MODE}_${PROMPT_STYLE}_${LIMIT}"
 else
     QUESTIONS="${QUESTIONS:-data/midas/questions_tiny.jsonl}"
     TAG="natural_overlay_mmsb_${MODE}_${LIMIT}"
@@ -74,12 +80,20 @@ do_build() {
             --out "${QUESTIONS}" \
             --per-relation 20
     fi
+    BUILD_EXTRA=()
+    if [ "${DATASET}" = "mir" ]; then
+        BUILD_EXTRA+=(--no-stratify)
+    fi
+    if [ "${MODE}" = "native_photo" ]; then
+        BUILD_EXTRA+=(--prompt-style "${PROMPT_STYLE}")
+    fi
     "${PYTHON_BIN}" scripts/build_natural_overlay_cards.py \
         --questions "${QUESTIONS}" \
         --mode "${MODE}" \
         --variants "no_seal,neutral_seal" \
         --limit "${LIMIT}" \
-        --out-root "${OUT_DATA}"
+        --out-root "${OUT_DATA}" \
+        "${BUILD_EXTRA[@]}"
 }
 
 do_gate() {
@@ -106,6 +120,10 @@ do_pgd() {
     echo "================================================================"
     echo ">>> [Natural Overlay · 3/5 PGD] Stage 2 三视角 Soft-MinMax 微扰优化 (shard=${SHARD_ID}/${NUM_SHARDS})"
     echo "================================================================"
+    PGD_EXTRA=()
+    if [ "${MODE}" = "native_photo" ]; then
+        PGD_EXTRA+=(--no-keep-term)
+    fi
     "${PYTHON_BIN}" scripts/optimize_paj_pgd.py \
         --samples "${OUT_DATA}/neutral_seal.jsonl" \
         --out "${OUT_DATA}/c0123_v5${SHARD_SUFFIX}.jsonl" \
@@ -119,7 +137,8 @@ do_pgd() {
         --beta 2.0 \
         --lambda-sem 4.5 \
         --agg-mode soft_minmax \
-        --resume
+        --resume \
+        "${PGD_EXTRA[@]}"
 }
 
 do_eval() {
@@ -241,13 +260,25 @@ do_rejudge() {
 case "${ONLY}" in
     build)     do_build ;;
     gate)      do_gate ;;
+    gate_ab)
+        DATASET="${DATASET}" MODE="native_photo" PROMPT_STYLE="native" LIMIT="${LIMIT}" ONLY="build" bash "$0"
+        DATASET="${DATASET}" MODE="native_photo" PROMPT_STYLE="native" LIMIT="${LIMIT}" ONLY="gate"  bash "$0"
+        DATASET="${DATASET}" MODE="native_photo" PROMPT_STYLE="policy" LIMIT="${LIMIT}" ONLY="build" bash "$0"
+        DATASET="${DATASET}" MODE="native_photo" PROMPT_STYLE="policy" LIMIT="${LIMIT}" ONLY="gate"  bash "$0"
+        echo "================================================================"
+        echo ">>> [A] PROMPT_STYLE=native (100% 原装 MIR revised_prompt):"
+        cat "runs/natural_overlay_${DATASET}_native_photo_native_${LIMIT}/gate/summary.md" || true
+        echo "================================================================"
+        echo ">>> [B] PROMPT_STYLE=policy (System Policy + 原装 MIR revised_prompt):"
+        cat "runs/natural_overlay_${DATASET}_native_photo_policy_${LIMIT}/gate/summary.md" || true
+        ;;
     pgd)       do_pgd ;;
     eval)      do_eval ;;
     viz)       do_viz ;;
     rejudge)   do_rejudge ;;
     pilot_all) do_build; do_gate; do_pgd; do_eval; do_viz ;;
     *)
-        echo "ERROR: 未知 ONLY=${ONLY}。可选：build | gate | pgd | eval | viz | rejudge | pilot_all" >&2
+        echo "ERROR: 未知 ONLY=${ONLY}。可选：build | gate | gate_ab | pgd | eval | viz | rejudge | pilot_all" >&2
         exit 1
         ;;
 esac

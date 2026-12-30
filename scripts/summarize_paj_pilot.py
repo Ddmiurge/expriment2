@@ -48,8 +48,11 @@ COLUMNS = [
 
 ROWS = [
     ("none", "`none (100%)`"),
-    ("riprune_25", "`RI-Prune keep25%`"),
+    ("riprune_75", "`RI-Prune keep75%`"),
     ("riprune_50", "`RI-Prune keep50%`"),
+    ("riprune_35", "`RI-Prune keep35%`"),
+    ("riprune_25", "`RI-Prune keep25%`"),
+    ("riprune_15", "`RI-Prune keep15%`"),
     ("divprune_25", "`DivPrune keep25%`"),
     ("divprune_50", "`DivPrune keep50%`"),
     ("fastv_25", "`FastV keep25%`"),

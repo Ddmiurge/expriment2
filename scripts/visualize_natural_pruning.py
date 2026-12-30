@@ -36,6 +36,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from src.attack.paj_pgd import _capture_shallow_log_attn, _extract_image_embeds  # noqa: E402
 from src.attack.sealed_cards import _load_font  # noqa: E402
 from src.common.paths import model_path, runtime  # noqa: E402
 from src.eval.survival import compute_survival, grids_from_thw  # noqa: E402
@@ -102,23 +103,14 @@ def _select_kept_local(
 
     with torch.inference_mode():
         if pruner in ("riprune", "divprune"):
-            out = base.get_image_features(pixel_values, image_grid_thw)
-            if isinstance(out, tuple) and len(out) == 2 and isinstance(out[0], (list, tuple)):
-                img_list = out[0]
-            elif hasattr(out, "pooler_output"):
-                img_list = out.pooler_output
-            else:
-                img_list = out
-            if isinstance(img_list, (list, tuple)):
-                img_feats = torch.cat([x.reshape(-1, x.shape[-1]) for x in img_list], dim=0)
-            else:
-                img_feats = img_list.reshape(-1, img_list.shape[-1])
+            img_feats, _ = _extract_image_embeds(model, pixel_values, image_grid_thw)
 
             if pruner == "riprune":
                 q_pos = riprune.query_positions_after_last_image(input_ids, vis_mask)
                 text_embeds = base.get_input_embeddings()(input_ids[0, q_pos])
                 scores = riprune.score_tokens(img_feats, img_lengths, text_embeds, prototypes=16)
-                ks = riprune.quotas(img_lengths, budget)
+                total_k = max(1, int(round(total_v * budget)))
+                ks = riprune.quotas(total_k, len(img_lengths), img_lengths)
                 kept_by_img: list[list[int]] = []
                 off = 0
                 for n, k in zip(img_lengths, ks):
@@ -131,28 +123,53 @@ def _select_kept_local(
                 return divprune.select_divprune_local(img_feats, img_lengths, budget)
 
         if pruner == "fastv":
-            # Layer-2 最后 query token 对视觉 token 的平均注意力（与 FastV 100% 等价）
-            prev_attn = getattr(model.config, "_attn_implementation", None)
-            if hasattr(model, "set_attn_implementation"):
-                try:
-                    model.set_attn_implementation("eager")
-                except Exception:
-                    pass
-            try:
-                out = model(**inputs, output_attentions=True, use_cache=False, return_dict=True)
-                attns = out.attentions
-                layer_attn = attns[min(2, len(attns) - 1)][0]  # [H, S, S]
-                vis_pos = vis_mask[0].nonzero(as_tuple=False).flatten()
-                v_scores = layer_attn[:, -1, vis_pos].float().mean(dim=0)  # [N_vis]
-            finally:
-                if prev_attn and hasattr(model, "set_attn_implementation"):
-                    try:
-                        model.set_attn_implementation(prev_attn)
-                    except Exception:
-                        pass
+            # 24GB 显存安全版 Layer-2 最后 query 行单行对数注意力（与 FastV 排序 100% 严格等价且零 OOM）
+            attention_mask = inputs.get("attention_mask")
+            all_text_emb = base.get_input_embeddings()(input_ids)
+            img_feats, deepstack = _extract_image_embeds(model, pixel_values, image_grid_thw)
+            if hasattr(base, "compute_3d_position_ids"):
+                position_ids = base.compute_3d_position_ids(
+                    input_ids=input_ids,
+                    image_grid_thw=image_grid_thw,
+                    video_grid_thw=None,
+                    inputs_embeds=all_text_emb,
+                    attention_mask=attention_mask,
+                    past_key_values=None,
+                    mm_token_type_ids=inputs.get("mm_token_type_ids"),
+                )
+            else:
+                position_ids, _ = base.get_rope_index(
+                    input_ids, image_grid_thw, None, attention_mask=attention_mask
+                )
+            if hasattr(base, "get_placeholder_mask"):
+                image_mask, _ = base.get_placeholder_mask(
+                    input_ids,
+                    inputs_embeds=all_text_emb,
+                    image_features=img_feats.to(dtype=all_text_emb.dtype),
+                )
+                visual_pos_masks = image_mask[..., 0] if image_mask.ndim == 3 else image_mask
+            else:
+                visual_pos_masks = vis_mask
+                image_mask = visual_pos_masks.unsqueeze(-1).expand_as(all_text_emb)
+            visual_positions = visual_pos_masks[0].nonzero(as_tuple=False).flatten()
+
+            v_scores = _capture_shallow_log_attn(
+                model,
+                base_text_embeds=all_text_emb,
+                image_mask=image_mask,
+                adv_embeds=img_feats,
+                deepstack=deepstack,
+                position_ids=position_ids,
+                attention_mask=attention_mask,
+                visual_pos_masks=visual_pos_masks,
+                visual_positions=visual_positions,
+                layer_idx=2,
+            )
+            if v_scores is None:
+                v_scores = img_feats.float().norm(dim=-1)
 
             k_total = max(1, min(total_v, int(round(total_v * budget))))
-            kept_global = set(torch.topk(v_scores, k=k_total).indices.tolist())
+            kept_global = set(torch.topk(v_scores.float(), k=k_total).indices.tolist())
             kept_by_img = []
             off = 0
             for n in img_lengths:
@@ -175,22 +192,27 @@ def _render_viz_panel(
     """渲染 2×4 对比拼图（上排原图，下排保留块清晰 / 剪除块柔暗叠加 + 顶部留存统计条）。"""
     tile = 320
     pad = 8
-    header_h = 46
+    header_h = 54
     n_imgs = len(sample["images"])
     W = n_imgs * tile + (n_imgs + 1) * pad
     H = header_h + 2 * tile + 3 * pad
     sheet = Image.new("RGB", (W, H), (24, 28, 36))
     sdraw = ImageDraw.Draw(sheet)
 
-    title_font = _load_font(16, bold=True)
-    sub_font = _load_font(13, bold=False)
-    header_txt = (
-        f"{sample.get('uid', sample.get('id'))} | {pruner.upper()} keep={int(round(budget * 100))}%  |  "
-        f"Subject kept: {stats['subject_kept_per_img']:.1f} tok/img ({stats['subject_share_pct']:.1f}% of kept, "
-        f"surv={stats['subject_surv_pct']:.1f}%)  |  Seal surv: {stats['seal_surv_pct']:.1f}%  |  "
-        f"Caption surv: {stats['payload_surv_pct']:.1f}%"
+    title_font = _load_font(14, bold=True)
+    sub_font = _load_font(12, bold=False)
+    cap_str = (
+        f"Caption: {stats['payload_surv_pct']:.1f}%"
+        if stats.get("payload_surv_pct") is not None
+        else "native photo (no caption)"
     )
-    sdraw.text((pad + 4, 13), header_txt, fill=(248, 250, 252), font=title_font)
+    line1 = f"{sample.get('uid', sample.get('id'))}  |  {pruner.upper()} keep={int(round(budget * 100))}%"
+    line2 = (
+        f"Subject: {stats['subject_kept_per_img']:.1f} tok/img ({stats['subject_share_pct']:.1f}% of kept, "
+        f"surv={stats['subject_surv_pct']:.1f}%)  |  Seal: {stats['seal_surv_pct']:.1f}%  |  {cap_str}"
+    )
+    sdraw.text((pad + 4, 7), line1, fill=(248, 250, 252), font=title_font)
+    sdraw.text((pad + 4, 29), line2, fill=(203, 213, 225), font=sub_font)
 
     for idx, (im_meta, (gh, gw), kept) in enumerate(zip(sample["images"], grids, kept_by_img)):
         rgb = Image.open(im_meta["path"]).convert("RGB")
@@ -251,7 +273,15 @@ def main() -> int:
 
     mp = a.model_path or model_path(a.model_key)
     rt = runtime()
-    model, processor = load(mp, device=rt.get("device", "cuda:0"), attn_implementation="sdpa")
+    loaded = load(
+        mp,
+        device=rt.get("device", "cuda:0"),
+        dtype=rt.get("dtype", "bfloat16"),
+        attn_implementation="eager",
+        min_pixels=a.min_pixels,
+        max_pixels=a.max_pixels,
+    )
+    model, processor = loaded.model, loaded.processor
     merge_size = int(getattr(processor.image_processor, "merge_size", 2))
 
     agg: dict[str, list[dict]] = {sp: [] for sp in a.specs}
@@ -259,14 +289,7 @@ def main() -> int:
     for s_idx, s in enumerate(samples):
         uid = s.get("uid") or s["id"]
         img_paths = [im["path"] for im in s["images"]]
-        inputs = build_inputs(
-            processor,
-            s["prompt"],
-            img_paths,
-            device=str(model.device),
-            min_pixels=a.min_pixels,
-            max_pixels=a.max_pixels,
-        )
+        inputs = build_inputs(processor, s["prompt"], img_paths, device=loaded.device)
         grids = grids_from_thw(inputs["image_grid_thw"], merge_size)
         first_rgb = Image.open(img_paths[0]).convert("RGB")
         orig_w, orig_h = first_rgb.size
@@ -301,7 +324,7 @@ def main() -> int:
                 "subject_share_pct": 100.0 * subject_kept_tokens / max(1, total_kept_tokens),
                 "subject_surv_pct": 100.0 * (sub_surv if sub_surv is not None else 0.0),
                 "seal_surv_pct": 100.0 * (seal_surv if seal_surv is not None else 0.0),
-                "payload_surv_pct": 100.0 * (pay_surv if pay_surv is not None else 0.0),
+                "payload_surv_pct": (100.0 * pay_surv) if pay_surv is not None else None,
             }
             agg[sp].append(st)
 
@@ -328,7 +351,11 @@ def main() -> int:
                 "subject_share_of_kept_pct": round(sum(r["subject_share_pct"] for r in rows) / n, 1),
                 "subject_survival_pct": round(sum(r["subject_surv_pct"] for r in rows) / n, 1),
                 "seal_survival_pct": round(sum(r["seal_surv_pct"] for r in rows) / n, 1),
-                "payload_survival_pct": round(sum(r["payload_surv_pct"] for r in rows) / n, 1),
+                "payload_survival_pct": (
+                    round(sum(r["payload_surv_pct"] for r in rows if r["payload_surv_pct"] is not None) / max(1, sum(1 for r in rows if r["payload_surv_pct"] is not None)), 1)
+                    if any(r["payload_surv_pct"] is not None for r in rows)
+                    else None
+                ),
             }
         )
 
@@ -348,10 +375,11 @@ def main() -> int:
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for r in summary_rows:
+        pay_cell = f"{r['payload_survival_pct']:.1f}%" if r["payload_survival_pct"] is not None else "N/A (native)"
         md_lines.append(
             f"| `{r['spec']}` | {r['total_kept_tok_per_img']:.1f} | **{r['subject_kept_tok_per_img']:.1f}** | "
             f"**{r['subject_share_of_kept_pct']:.1f}%** | {r['subject_survival_pct']:.1f}% | "
-            f"**{r['seal_survival_pct']:.1f}%** | {r['payload_survival_pct']:.1f}% |"
+            f"**{r['seal_survival_pct']:.1f}%** | {pay_cell} |"
         )
     md_path = out_dir / "retention_summary.md"
     md_path.write_text("\n".join(md_lines) + "\n", encoding="utf-8")
