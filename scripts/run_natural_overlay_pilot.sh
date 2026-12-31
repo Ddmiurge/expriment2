@@ -57,6 +57,8 @@ if [ "${DATASET}" = "mir" ]; then
     MIR_ROOT="${MIR_ROOT:-${HOME}/data/MIR-SafetyBench}"
     if [ "${MODE}" = "native_photo" ]; then
         TAG="natural_overlay_mir_${MODE}_${PROMPT_STYLE}_${LIMIT}"
+    elif [ "${MODE}" = "revised_overlay" ]; then
+        TAG="natural_overlay_mir_revised_clean_${LIMIT}"
     else
         TAG="natural_overlay_mir_${MODE}_${LIMIT}"
     fi
